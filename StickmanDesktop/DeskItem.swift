@@ -26,27 +26,35 @@ struct DeskItem: Identifiable {
     var velocity: CGVector = .zero
     /// 已經停在地面上
     var isResting = false
-    /// 被火柴人拿在手上
-    var isHeld = false
+    /// 誰拿著這個物件
+    enum Holder: Equatable {
+        case none
+        /// 被玩家的手指抓著。grab 是抓的那一點在物件座標系的位置。
+        case finger(grab: CGPoint)
+        case stickman
+    }
+    var holder: Holder = .none
+    /// 正在飛或落下，碰到火柴人會把它打退。
+    /// 剛畫出來或被玩家丟出去時為 true，停下來或被火柴人踢過之後為 false。
+    var isThreat = false
     /// 火柴人已經玩過，不會再去找它
     var isDone = false
     var kickCount = 0
-    /// 擋板剩餘的耐久度，歸零就斷掉
+    /// 對抗模式的耐久度：擋板還能擋幾次、武器還能打中幾次，歸零就消失。沙盒裡是 0，代表不會壞。
     var hitPoints = 0
     var maxHitPoints = 0
     /// 剛被撞到時為 1，之後逐漸回到 0，畫面用它讓擋板閃一下
     var flash: CGFloat = 0
-    /// 已經停在地上多久（秒）
-    var restingTime: CGFloat = 0
 
-    /// - Parameter asBarrier: true 時直線變成擋板（對抗模式），false 時短線是劍、長線只留筆跡（沙盒）
-    init?(points: [CGPoint], kind: StrokeKind, asBarrier: Bool = false) {
+    /// - Parameter forChallenge: true 時長線變成擋板、其他物件有耐久度（對抗模式）；
+    ///   false 時長線只留筆跡、物件不會壞（沙盒）
+    init?(points: [CGPoint], kind: StrokeKind, forChallenge: Bool = false) {
         guard let first = points.first, let last = points.last else { return nil }
         let bounds = StrokeClassifier.boundingBox(points)
         let center = CGPoint(x: bounds.midX, y: bounds.midY)
 
         switch kind {
-        case .shortLine where asBarrier, .longHorizontal where asBarrier, .longVertical where asBarrier:
+        case .longHorizontal where forChallenge, .longVertical where forChallenge:
             // 每條擋板只擋一次
             shape = .barrier
             position = center
@@ -87,6 +95,31 @@ struct DeskItem: Identifiable {
             isDone = true
         case .unknown:
             return nil
+        }
+
+        switch shape {
+        case .sword, .ball:
+            isThreat = true
+            if forChallenge { maxHitPoints = 2 }
+        case .box:
+            isThreat = true
+            if forChallenge { maxHitPoints = 1 }
+        case .ink, .barrier:
+            break
+        }
+        if maxHitPoints > hitPoints { hitPoints = maxHitPoints }
+    }
+
+    var isHeldByFinger: Bool {
+        if case .finger = holder { return true }
+        return false
+    }
+
+    /// 可以拿來打火柴人的東西
+    var isWeapon: Bool {
+        switch shape {
+        case .sword, .ball, .box: return true
+        case .ink, .barrier: return false
         }
     }
 
@@ -137,9 +170,9 @@ struct DeskItem: Identifiable {
     }
 
     /// 火柴人還會去找這個物件
-    var isActionable: Bool { !isDone && !isHeld }
+    var isActionable: Bool { !isDone && holder == .none }
 
-    private static func rotate(_ point: CGPoint, by angle: CGFloat) -> CGPoint {
+    static func rotate(_ point: CGPoint, by angle: CGFloat) -> CGPoint {
         CGPoint(x: point.x * cos(angle) - point.y * sin(angle),
                 y: point.x * sin(angle) + point.y * cos(angle))
     }
@@ -148,7 +181,8 @@ struct DeskItem: Identifiable {
 
     /// 重力、落地、彈跳。walls 是物件中心可以到達的 x 範圍的外框。
     mutating func step(dt: CGFloat, groundY: CGFloat, walls: ClosedRange<CGFloat>) {
-        guard !isHeld, !isResting else { return }
+        guard holder == .none, !isResting else { return }
+        defer { if isResting { isThreat = false } }
 
         velocity.dy += 900 * dt
         position.x += velocity.dx * dt

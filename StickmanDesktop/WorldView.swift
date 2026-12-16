@@ -35,7 +35,7 @@ struct WorldView: View {
     }
 
     private func drawItems(in context: inout GraphicsContext, held: Bool) {
-        for item in world.items where item.isHeld == held {
+        for item in world.items where (item.holder == .stickman) == held {
             // 擋板擋到子彈時閃紅色
             let color = item.flash > 0.05 ? Color.warning : Color.ink
             context.stroke(path(through: item.worldPoints, closed: item.isClosed),

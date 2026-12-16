@@ -123,6 +123,8 @@ final class ChallengeGame {
     private let fallGravity: CGFloat = 1400
     /// 被方框困住的秒數
     private let trapDuration: CGFloat = 2
+    /// 被玩家打中後，幾秒內不會再被打斷
+    private let knockImmunity: CGFloat = 2.5
     /// 每次被擋增加的怒氣，以及怒氣每秒消退的量
     private let rageFromBlock: CGFloat = 0.06
     private let rageDecay: CGFloat = 0.03
@@ -181,6 +183,7 @@ final class ChallengeGame {
     private var progress: CGFloat = 0
     private var condition: Condition = .moving
     private var clock: CGFloat = 0
+    private var knockCooldown: CGFloat = 0
     private var strafeDirection: CGFloat = 1
     private var distanceSinceShot: CGFloat = 0
     /// 擋過子彈的擋板，以及是哪一次進攻的子彈。那一輪掃射結束後消失。
@@ -206,8 +209,8 @@ final class ChallengeGame {
     var hint: String? {
         guard isTutorialAttack else { return nil }
         switch weapon {
-        case .sword: return "紅色虛線是它要走的路，在線上畫一筆擋住它"
-        case .gun: return "它會邊跑邊往上開槍，在它頭上畫線擋子彈"
+        case .sword: return "畫長線擋住紅色虛線，或畫短線當劍抓起來打它"
+        case .gun: return "它會邊跑邊往上開槍，在它頭上畫長線擋子彈"
         }
     }
 
@@ -227,6 +230,7 @@ final class ChallengeGame {
         spentBarriers = [:]
         attackCount = 0
         weaponStreak = 0
+        knockCooldown = 0
         hintAttacks = [:]
         weapon = .sword
         self.feet = feet
@@ -282,7 +286,7 @@ final class ChallengeGame {
 
     /// 把畫完的一筆變成對抗模式的物件。辨識不出來時回傳 nil。
     func makeItem(points: [CGPoint], kind: StrokeKind) -> DeskItem? {
-        guard phase == .playing, var item = DeskItem(points: points, kind: kind, asBarrier: true) else { return nil }
+        guard phase == .playing, var item = DeskItem(points: points, kind: kind, forChallenge: true) else { return nil }
 
         if case .box(let width, let height) = item.shape, !isTrapped {
             let body = bodyCenter
@@ -302,6 +306,29 @@ final class ChallengeGame {
     private var isTrapped: Bool {
         if case .trapped = condition { return true }
         return false
+    }
+
+    /// 正在困住火柴人的方框。它不能被抓走，也不會被清掉。
+    var trapBoxID: UUID? {
+        if case .trapped(_, let box) = condition { return box }
+        return nil
+    }
+
+    /// 被玩家的武器打中：打斷這次進攻，在地上就暈一下，在空中就掉下來。
+    /// 正在掉落、暈眩、被困，或剛被打過還在免疫時間內時無效，回傳 false。
+    func knock(direction: CGFloat, groundY: CGFloat) -> Bool {
+        guard phase == .playing, knockCooldown <= 0 else { return false }
+        switch condition {
+        case .moving, .hitting: break
+        case .falling, .stunned, .trapped: return false
+        }
+        rage = min(1, rage + rageFromBlock)
+        interrupt()
+        condition = feet.y >= groundY - 1 ? .stunned(remaining: 1.0)
+                                          : .falling(velocity: CGVector(dx: direction * 90, dy: -60))
+        knockCooldown = knockImmunity
+        logger.info("knocked")
+        return true
     }
 
     private var bodyCenter: CGPoint { CGPoint(x: feet.x, y: feet.y - 32) }
@@ -328,8 +355,8 @@ final class ChallengeGame {
             // 2 分鐘之後每多一分鐘再快 10%，所以再好的玩家最後也會輸
             let speed = 1 + (maxSpeedBoost - 1) * intensity + max(0, elapsed - rampTime) / 600
 
+            knockCooldown = max(0, knockCooldown - dt)
             tidy(&items, dt: dt)
-            checkFallingObjects(&items, groundY: layout.groundY)
             advance(dt: dt, speed: speed, stickman: stickman, items: &items, layout: layout)
             if phase == .playing { stepBullets(dt: dt, items: &items, layout: layout) }
             if phase == .playing { updateHints(layout: layout) }
@@ -434,6 +461,12 @@ final class ChallengeGame {
                 if distanceSinceShot >= shotSpacing {
                     distanceSinceShot = 0
                     fire(stickman: stickman, layout: layout)
+                }
+                // 前面已經沒有 icon 可以打：提早結束這一輪
+                let anyAhead = icons.contains { icon in
+                    guard icon.isAlive else { return false }
+                    let frame = layout.iconFrame(slot: icon.slot)
+                    return strafeDirection > 0 ? frame.maxX + 16 >= feet.x : frame.minX - 16 <= feet.x
                 }
                 if arrived {
                     steps.removeFirst()
@@ -637,8 +670,22 @@ final class ChallengeGame {
         let dy = skeleton.frontHand.y - skeleton.frontElbow.y
         let norm = max(hypot(dx, dy), 0.001)
         let muzzle = CGPoint(x: skeleton.frontHand.x + dx / norm * 13, y: skeleton.frontHand.y + dy / norm * 13)
+        // 正上方沒有 icon 就不開槍
+        let hasTarget = icons.contains { icon in
+            guard icon.isAlive else { return false }
+            let frame = layout.iconFrame(slot: icon.slot)
+            return muzzle.x >= frame.minX - 4 && muzzle.x <= frame.maxX + 4
+        }
         bullets.append(Bullet(position: muzzle, velocity: CGVector(dx: 0, dy: -bulletSpeed), attack: attackCount))
         muzzleFlash = 0.06
+    }
+
+    /// 這次進攻預定要砍的 icon
+    private var pendingSlashSlot: Int? {
+        for step in steps {
+            if case .arc(let arc) = step, let slot = arc.slashSlot { return slot }
+        }
+        return nil
     }
 
     private var isStrafing: Bool {
@@ -778,55 +825,15 @@ final class ChallengeGame {
         spentBarriers[id] = nil
     }
 
-    /// 落下中的圓或方框砸到火柴人：打斷這次進攻
-    private func checkFallingObjects(_ items: inout [DeskItem], groundY: CGFloat) {
-        switch condition {
-        case .moving, .hitting: break
-        case .falling, .stunned, .trapped: return
-        }
-        let body = bodyCenter
-        for index in items.indices where !items[index].isDone && !items[index].isResting {
-            switch items[index].shape {
-            case .ball, .box: break
-            case .sword, .ink, .barrier: continue
-            }
-            let item = items[index]
-            guard hypot(item.velocity.dx, item.velocity.dy) > 60 else { continue }
-            let reach = max(item.halfWidth, item.halfHeight) + 14
-            guard hypot(item.position.x - body.x, item.position.y - body.y) < reach else { continue }
-
-            items[index].isDone = true
-            items[index].velocity = CGVector(dx: (item.position.x >= body.x ? 1 : -1) * 150, dy: -260)
-            rage = min(1, rage + rageFromBlock)
-            interrupt()
-            condition = feet.y >= groundY - 1 ? .stunned(remaining: 1.0) : .falling(velocity: .zero)
-            logger.info("knocked")
-            return
-        }
-    }
-
-    /// 清掉用完的物件：停在地上超過 2 秒的圓和方框淡出，擋板太多時移除最舊的
+    /// 更新擋板的閃爍；物件太多時移除最舊的（玩家抓著的和困住火柴人的方框除外）
     private func tidy(_ items: inout [DeskItem], dt: CGFloat) {
-        var trapBox: UUID?
-        if case .trapped(_, let box) = condition { trapBox = box }
-
         for index in items.indices {
             items[index].flash = max(0, items[index].flash - 4 * dt)
-            if items[index].isResting { items[index].restingTime += dt }
-        }
-        items.removeAll { item in
-            guard item.id != trapBox, item.restingTime > 2 else { return false }
-            switch item.shape {
-            case .ball, .box:
-                brokenStrokes.append(item.worldPoints)
-                return true
-            case .sword, .ink, .barrier:
-                return false
-            }
         }
         while items.count > 12 {
-            brokenStrokes.append(items[0].worldPoints)
-            items.removeFirst()
+            guard let index = items.firstIndex(where: { !$0.isHeldByFinger && $0.id != trapBoxID }) else { break }
+            brokenStrokes.append(items[index].worldPoints)
+            items.remove(at: index)
         }
     }
 }
