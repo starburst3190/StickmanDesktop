@@ -1,0 +1,196 @@
+import SwiftUI
+
+/// 每一格更新 DeskWorld 並畫出火柴人、物件和筆畫
+struct WorldView: View {
+    let world: DeskWorld
+    let layout: DeskLayout
+
+    private let inkStyle = StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round)
+
+    var body: some View {
+        TimelineView(.animation) { timeline in
+            Canvas { context, _ in
+                drawFadingStrokes(in: &context)
+                if world.mode == .challenge { drawHints(in: &context) }
+                drawItems(in: &context, held: false)
+                drawStickman(in: &context)
+                // 拿在手上的劍畫在火柴人前面
+                drawItems(in: &context, held: true)
+                if world.mode == .challenge { drawBattle(in: &context) }
+                drawFingerRing(in: &context)
+                drawLiveStroke(in: &context)
+            }
+            .onChange(of: timeline.date) { _, now in
+                world.update(now: now, layout: layout)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func path(through points: [CGPoint], closed: Bool = false) -> Path {
+        var path = Path()
+        path.addLines(points)
+        if closed { path.closeSubpath() }
+        return path
+    }
+
+    private func drawItems(in context: inout GraphicsContext, held: Bool) {
+        for item in world.items where item.isHeld == held {
+            // 擋板擋到子彈時閃紅色
+            let color = item.flash > 0.05 ? Color.warning : Color.ink
+            context.stroke(path(through: item.worldPoints, closed: item.isClosed),
+                           with: .color(color), style: inkStyle)
+        }
+    }
+
+    private func drawLiveStroke(in context: inout GraphicsContext) {
+        guard world.liveStroke.count > 1 else { return }
+        context.stroke(path(through: world.liveStroke), with: .color(Color.ink.opacity(0.6)), style: inkStyle)
+    }
+
+    private func drawFadingStrokes(in context: inout GraphicsContext) {
+        for stroke in world.fadingStrokes {
+            let progress = world.now.timeIntervalSince(stroke.start) / FadingStroke.duration
+            let opacity = 0.6 * (1 - min(max(progress, 0), 1))
+            context.stroke(path(through: stroke.points), with: .color(Color.ink.opacity(opacity)), style: inkStyle)
+        }
+    }
+
+    private func drawStickman(in context: inout GraphicsContext) {
+        let stickman = world.stickman
+        let skeleton = stickman.skeleton(groundY: layout.groundY)
+
+        var limbs = Path()
+        limbs.addLines([skeleton.shoulder, skeleton.backElbow, skeleton.backHand])
+        limbs.addLines([skeleton.hip, skeleton.backKnee, skeleton.backFoot])
+        limbs.addLines([skeleton.hip, skeleton.neck])
+        limbs.addLines([skeleton.hip, skeleton.frontKnee, skeleton.frontFoot])
+        limbs.addLines([skeleton.shoulder, skeleton.frontElbow, skeleton.frontHand])
+        context.stroke(limbs, with: .color(.ink), style: inkStyle)
+
+        let radius = StickmanSkeleton.headRadius
+        let head = Path(ellipseIn: CGRect(x: skeleton.head.x - radius, y: skeleton.head.y - radius,
+                                          width: radius * 2, height: radius * 2))
+        context.fill(head, with: .color(.paper))
+        context.stroke(head, with: .color(.ink), lineWidth: 3)
+
+        // 兩個眼睛一起往視線方向偏移
+        let gaze = stickman.gaze(from: skeleton.head)
+        let center = CGPoint(x: skeleton.head.x + gaze.dx * 2.6, y: skeleton.head.y + gaze.dy * 2.6)
+        for side in [-1.0, 1.0] {
+            let eye = CGRect(x: center.x + side * 2.3 - 1.3, y: center.y - 1.3, width: 2.6, height: 2.6)
+            context.fill(Path(ellipseIn: eye), with: .color(.ink))
+        }
+
+        // 對抗越激烈，眉毛壓得越低
+        if stickman.anger > 0.3 {
+            let tilt = 1 + 2 * min(1, (stickman.anger - 0.3) / 0.5)
+            var brows = Path()
+            for side in [-1.0, 1.0] {
+                brows.move(to: CGPoint(x: center.x + side * 4.6, y: center.y - 2.6 - tilt))
+                brows.addLine(to: CGPoint(x: center.x + side * 0.9, y: center.y - 2.6))
+            }
+            context.stroke(brows, with: .color(.ink), style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
+        }
+    }
+
+    // MARK: 對抗模式
+
+    /// 教學時的進攻預告：劍的目標和路線、槍會掃過的範圍
+    private func drawHints(in context: inout GraphicsContext) {
+        let game = world.game
+        guard game.isTutorialAttack else { return }
+        let dashed = StrokeStyle(lineWidth: 2, lineCap: .round, dash: [5, 7])
+
+        if let slot = game.targetSlot {
+            let frame = layout.iconFrame(slot: slot).insetBy(dx: -6, dy: -6)
+            context.stroke(Path(roundedRect: frame, cornerRadius: 18, style: .continuous),
+                           with: .color(Color.warning.opacity(0.8)), style: dashed)
+        }
+        if game.routeHint.count > 1 {
+            context.stroke(path(through: game.routeHint), with: .color(Color.warning.opacity(0.5)), style: dashed)
+        }
+        if let lanes = game.gunLanes {
+            // 子彈會經過的範圍：一塊淡色區域，左右各一條虛線
+            let top = layout.gridTop
+            let bottom = layout.groundY - 84
+            let area = CGRect(x: lanes.lowerBound, y: top, width: lanes.upperBound - lanes.lowerBound, height: bottom - top)
+            context.fill(Path(area), with: .color(Color.warning.opacity(0.07)))
+            var edges = Path()
+            edges.move(to: CGPoint(x: area.minX, y: bottom))
+            edges.addLine(to: CGPoint(x: area.minX, y: top))
+            edges.move(to: CGPoint(x: area.maxX, y: bottom))
+            edges.addLine(to: CGPoint(x: area.maxX, y: top))
+            context.stroke(edges, with: .color(Color.warning.opacity(0.4)), style: dashed)
+        }
+    }
+
+    /// 武器、子彈和 icon 的碎片
+    private func drawBattle(in context: inout GraphicsContext) {
+        let game = world.game
+        guard game.phase != .idle else { return }
+
+        for fragment in game.fragments {
+            var piece = context
+            piece.opacity = 1 - fragment.age / Fragment.lifetime
+            piece.translateBy(x: fragment.position.x, y: fragment.position.y)
+            piece.rotate(by: .radians(fragment.rotation))
+            let rect = CGRect(x: -fragment.size / 2, y: -fragment.size / 2, width: fragment.size, height: fragment.size)
+            piece.fill(Path(roundedRect: rect, cornerRadius: 2.5), with: .color(fragment.color))
+        }
+
+        var shots = Path()
+        for bullet in game.bullets {
+            shots.move(to: bullet.position)
+            shots.addLine(to: CGPoint(x: bullet.position.x, y: bullet.position.y + 9))
+        }
+        context.stroke(shots, with: .color(.ink), style: StrokeStyle(lineWidth: 3, lineCap: .round))
+
+        // 武器接在前手上，方向沿著前臂
+        let skeleton = world.stickman.skeleton(groundY: layout.groundY)
+        let hand = skeleton.frontHand
+        let dx = hand.x - skeleton.frontElbow.x
+        let dy = hand.y - skeleton.frontElbow.y
+        let norm = max(hypot(dx, dy), 0.001)
+        let along = CGVector(dx: dx / norm, dy: dy / norm)
+        let across = CGVector(dx: -along.dy, dy: along.dx)
+        func point(_ forward: CGFloat, _ side: CGFloat = 0) -> CGPoint {
+            CGPoint(x: hand.x + along.dx * forward + across.dx * side,
+                    y: hand.y + along.dy * forward + across.dy * side)
+        }
+
+        switch game.weapon {
+        case .sword:
+            var sword = Path()
+            sword.move(to: point(-4))
+            sword.addLine(to: point(30))
+            sword.move(to: point(4, -6))
+            sword.addLine(to: point(4, 6))
+            context.stroke(sword, with: .color(.ink), style: StrokeStyle(lineWidth: 3, lineCap: .round))
+        case .gun:
+            // 槍管沿前臂方向，握把朝向身體後方
+            let back = -world.stickman.facing
+            var gun = Path()
+            gun.move(to: point(-1))
+            gun.addLine(to: point(13))
+            context.stroke(gun, with: .color(.ink), style: StrokeStyle(lineWidth: 5.5, lineCap: .round))
+            var grip = Path()
+            grip.move(to: point(1))
+            grip.addLine(to: point(1, 7 * back * (along.dy < 0 ? 1 : -1)))
+            context.stroke(grip, with: .color(.ink), style: StrokeStyle(lineWidth: 4, lineCap: .round))
+            if game.muzzleFlash > 0 {
+                let muzzle = point(18)
+                context.fill(Path(ellipseIn: CGRect(x: muzzle.x - 5, y: muzzle.y - 5, width: 10, height: 10)),
+                             with: .color(Color(hex: 0xF0A030)))
+            }
+        }
+    }
+
+    /// 手指按著不動時顯示的圓圈
+    private func drawFingerRing(in context: inout GraphicsContext) {
+        guard world.ringOpacity > 0.01 else { return }
+        let point = world.fingerPoint
+        let ring = Path(ellipseIn: CGRect(x: point.x - 20, y: point.y - 20, width: 40, height: 40))
+        context.stroke(ring, with: .color(Color.ink.opacity(0.28 * world.ringOpacity)), lineWidth: 2)
+    }
+}

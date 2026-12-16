@@ -1,0 +1,205 @@
+import SwiftUI
+
+/// 由一筆畫變成的物件。外觀保留使用者畫的筆跡，物理計算用簡化的形狀。
+///
+/// 筆跡存在物件自己的座標系（localPoints），畫的時候依 position 和 rotation
+/// 轉回螢幕座標，所以物件移動或旋轉時筆跡會跟著動。
+struct DeskItem: Identifiable {
+    enum Shape {
+        case sword(length: CGFloat)
+        case ball(radius: CGFloat)
+        case box(width: CGFloat, height: CGFloat)
+        /// 還沒有反應的筆畫（長橫線、長直線），留在原地
+        case ink
+        /// 對抗模式的擋板：留在原地，被火柴人撞到會扣耐久度
+        case barrier
+    }
+
+    let id = UUID()
+    let shape: Shape
+    let localPoints: [CGPoint]
+
+    /// 物件中心的螢幕座標
+    var position: CGPoint
+    /// 物件座標系 x 軸在螢幕上的角度（弧度）
+    var rotation: CGFloat
+    var velocity: CGVector = .zero
+    /// 已經停在地面上
+    var isResting = false
+    /// 被火柴人拿在手上
+    var isHeld = false
+    /// 火柴人已經玩過，不會再去找它
+    var isDone = false
+    var kickCount = 0
+    /// 擋板剩餘的耐久度，歸零就斷掉
+    var hitPoints = 0
+    var maxHitPoints = 0
+    /// 剛被撞到時為 1，之後逐漸回到 0，畫面用它讓擋板閃一下
+    var flash: CGFloat = 0
+    /// 已經停在地上多久（秒）
+    var restingTime: CGFloat = 0
+
+    /// - Parameter asBarrier: true 時直線變成擋板（對抗模式），false 時短線是劍、長線只留筆跡（沙盒）
+    init?(points: [CGPoint], kind: StrokeKind, asBarrier: Bool = false) {
+        guard let first = points.first, let last = points.last else { return nil }
+        let bounds = StrokeClassifier.boundingBox(points)
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+
+        switch kind {
+        case .shortLine where asBarrier, .longHorizontal where asBarrier, .longVertical where asBarrier:
+            // 每條擋板只擋一次
+            shape = .barrier
+            position = center
+            rotation = 0
+            localPoints = points.map { CGPoint(x: $0.x - center.x, y: $0.y - center.y) }
+            isResting = true
+            isDone = true
+            maxHitPoints = 1
+            hitPoints = 1
+        case .shortLine:
+            // 原點在頭尾中點，x 軸沿著筆畫方向，握柄在起點那一端
+            let angle = atan2(last.y - first.y, last.x - first.x)
+            let middle = CGPoint(x: (first.x + last.x) / 2, y: (first.y + last.y) / 2)
+            shape = .sword(length: max(hypot(last.x - first.x, last.y - first.y), 18))
+            position = middle
+            rotation = angle
+            localPoints = points.map { Self.rotate(CGPoint(x: $0.x - middle.x, y: $0.y - middle.y), by: -angle) }
+        case .circle:
+            shape = .ball(radius: (bounds.width + bounds.height) / 4)
+            position = center
+            rotation = 0
+            localPoints = points.map { CGPoint(x: $0.x - center.x, y: $0.y - center.y) }
+        case .box:
+            // 方框可能畫歪：筆跡存成轉正後的樣子，rotation 記住原本的傾斜，落下時轉正
+            let fit = StrokeClassifier.bestFit(points)
+            shape = .box(width: fit.size.width, height: fit.size.height)
+            position = fit.center
+            rotation = fit.angle
+            localPoints = points.map {
+                Self.rotate(CGPoint(x: $0.x - fit.center.x, y: $0.y - fit.center.y), by: -fit.angle)
+            }
+        case .longHorizontal, .longVertical:
+            shape = .ink
+            position = center
+            rotation = 0
+            localPoints = points.map { CGPoint(x: $0.x - center.x, y: $0.y - center.y) }
+            isResting = true
+            isDone = true
+        case .unknown:
+            return nil
+        }
+    }
+
+    /// 筆跡在螢幕上的座標
+    var worldPoints: [CGPoint] {
+        localPoints.map {
+            let rotated = Self.rotate($0, by: rotation)
+            return CGPoint(x: rotated.x + position.x, y: rotated.y + position.y)
+        }
+    }
+
+    /// 圓和方框畫的時候把頭尾接起來
+    var isClosed: Bool {
+        switch shape {
+        case .ball, .box: return true
+        case .sword, .ink, .barrier: return false
+        }
+    }
+
+    /// 物件中心到左右邊緣的距離（停在地上時）
+    var halfWidth: CGFloat {
+        switch shape {
+        case .sword(let length): return length / 2
+        case .ball(let radius): return radius
+        case .box(let width, _): return width / 2
+        case .ink, .barrier: return 0
+        }
+    }
+
+    /// 物件中心到底部的距離（停在地上時）
+    var halfHeight: CGFloat {
+        switch shape {
+        case .sword: return 2.5
+        case .ball(let radius): return radius
+        case .box(_, let height): return height / 2
+        case .ink, .barrier: return 0
+        }
+    }
+
+    /// 火柴人要站在離物件中心多遠的地方才能使用它
+    var standOffset: CGFloat {
+        switch shape {
+        case .sword: return 10
+        case .ball(let radius): return radius + 9
+        case .box(let width, _): return width / 2 + 11
+        case .ink, .barrier: return 0
+        }
+    }
+
+    /// 火柴人還會去找這個物件
+    var isActionable: Bool { !isDone && !isHeld }
+
+    private static func rotate(_ point: CGPoint, by angle: CGFloat) -> CGPoint {
+        CGPoint(x: point.x * cos(angle) - point.y * sin(angle),
+                y: point.x * sin(angle) + point.y * cos(angle))
+    }
+
+    // MARK: 物理
+
+    /// 重力、落地、彈跳。walls 是物件中心可以到達的 x 範圍的外框。
+    mutating func step(dt: CGFloat, groundY: CGFloat, walls: ClosedRange<CGFloat>) {
+        guard !isHeld, !isResting else { return }
+
+        velocity.dy += 900 * dt
+        position.x += velocity.dx * dt
+        position.y += velocity.dy * dt
+
+        let floorY = groundY - halfHeight
+        let minX = walls.lowerBound + halfWidth
+        let maxX = max(minX, walls.upperBound - halfWidth)
+
+        switch shape {
+        case .ball(let radius):
+            if position.x < minX { position.x = minX; velocity.dx = abs(velocity.dx) * 0.5 }
+            if position.x > maxX { position.x = maxX; velocity.dx = -abs(velocity.dx) * 0.5 }
+            if position.y >= floorY {
+                position.y = floorY
+                // 落地速度夠快才彈起來，否則貼地滾動
+                velocity.dy = velocity.dy > 70 ? -velocity.dy * 0.55 : 0
+                // 貼地時的滾動摩擦。數字越大球越快停下來。
+                velocity.dx *= max(0, 1 - 3.2 * dt)
+                if velocity.dy == 0, abs(velocity.dx) < 10 {
+                    velocity = .zero
+                    isResting = true
+                }
+            }
+            rotation += velocity.dx / radius * dt
+
+        case .sword:
+            // 落下時逐漸轉平
+            let flat: CGFloat = cos(rotation) >= 0 ? 0 : (rotation > 0 ? .pi : -.pi)
+            rotation += (flat - rotation) * min(1, 7 * dt)
+            position.x = min(max(position.x, minX), maxX)
+            if position.y >= floorY {
+                position.y = floorY
+                rotation = flat
+                velocity = .zero
+                isResting = true
+            }
+
+        case .box:
+            // 畫歪的方框落下時逐漸轉正
+            rotation += (0 - rotation) * min(1, 7 * dt)
+            position.x = min(max(position.x, minX), maxX)
+            if position.y >= floorY {
+                position.y = floorY
+                rotation = 0
+                velocity = .zero
+                isResting = true
+            }
+
+        case .ink, .barrier:
+            break
+        }
+    }
+}

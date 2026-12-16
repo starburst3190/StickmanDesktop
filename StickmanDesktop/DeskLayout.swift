@@ -1,0 +1,82 @@
+import SwiftUI
+
+/// 桌面上各元件的座標。版面、火柴人和之後的畫線功能都讀這一份。
+/// 原點在螢幕左上角，包含安全區域以外的範圍。
+struct DeskLayout {
+    static let columns = 4
+    static let rows = 5
+
+    let size: CGSize
+    let safeTop: CGFloat
+    let safeBottom: CGFloat
+
+    var iconSize: CGFloat { (size.width * 0.152).rounded() }
+
+    /// 相鄰兩欄 icon 之間、以及 icon 到螢幕邊緣的水平間距
+    var columnGap: CGFloat {
+        (size.width - CGFloat(Self.columns) * iconSize) / CGFloat(Self.columns + 1)
+    }
+
+    // MARK: 狀態列
+
+    /// 時間和電池的垂直中心。有動態島的機型會落在動態島兩側。
+    var statusBarMidY: CGFloat { max(safeTop - 30, safeTop / 2, 16) }
+
+    // MARK: Dock
+
+    var dockFrame: CGRect {
+        let height = iconSize + 28
+        let bottomInset = max(safeBottom - 14, 10)
+        return CGRect(x: 12,
+                      y: size.height - bottomInset - height,
+                      width: size.width - 24,
+                      height: height)
+    }
+
+    func dockIconFrame(_ index: Int) -> CGRect {
+        CGRect(x: columnX(index), y: dockFrame.minY + 14, width: iconSize, height: iconSize)
+    }
+
+    // MARK: 模式切換
+
+    /// 切換沙盒和對抗的按鈕，在 dock 上方、火柴人頭頂以上
+    var pageDotsFrame: CGRect {
+        CGRect(x: size.width / 2 - 48, y: dockFrame.minY - 112, width: 96, height: 30)
+    }
+
+    // MARK: 火柴人
+
+    /// 火柴人腳踩的高度：dock 上緣
+    var groundY: CGFloat { dockFrame.minY }
+
+    /// 火柴人在 dock 上可以走到的 x 範圍
+    var walkRange: ClosedRange<CGFloat> {
+        (dockFrame.minX + 18)...(dockFrame.maxX - 18)
+    }
+
+    // MARK: Icon 格線
+
+    var gridTop: CGFloat { max(safeTop, 32) + 26 }
+
+    /// 相鄰兩列 icon 上緣的距離。保留 dock 上方 110 點給火柴人活動。
+    var rowPitch: CGFloat {
+        let available = dockFrame.minY - 110 - gridTop
+        return min(iconSize + 44, available / CGFloat(Self.rows))
+    }
+
+    func columnX(_ column: Int) -> CGFloat {
+        columnGap + CGFloat(column) * (iconSize + columnGap)
+    }
+
+    func iconFrame(row: Int, column: Int) -> CGRect {
+        CGRect(x: columnX(column),
+               y: gridTop + CGFloat(row) * rowPitch,
+               width: iconSize,
+               height: iconSize)
+    }
+
+    /// 第 index 個 icon 的位置，由左到右、由上到下排列
+    func iconFrame(slot index: Int) -> CGRect {
+        iconFrame(row: index / Self.columns, column: index % Self.columns)
+    }
+}

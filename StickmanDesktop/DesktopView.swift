@@ -1,0 +1,52 @@
+import SwiftUI
+
+/// 整個桌面：桌布、icon、dock、狀態列，以及會動的火柴人和物件
+struct DesktopView: View {
+    @State private var world = DeskWorld()
+    /// 手指按著時為 true。手勢結束或被系統取消時會自動變回 false。
+    @GestureState private var isTouching = false
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        GeometryReader { proxy in
+            // GeometryReader 留在安全區域內才讀得到 safeAreaInsets，
+            // 所以這裡把安全區域加回去得到整個螢幕的大小。
+            let insets = proxy.safeAreaInsets
+            let layout = DeskLayout(size: CGSize(width: proxy.size.width + insets.leading + insets.trailing,
+                                                 height: proxy.size.height + insets.top + insets.bottom),
+                                    safeTop: insets.top,
+                                    safeBottom: insets.bottom)
+            ZStack(alignment: .topLeading) {
+                WallpaperView()
+                IconGridView(layout: layout, game: world.game)
+                DockView(layout: layout, icons: AppIcon.dock)
+                StatusBarView(layout: layout, game: world.game)
+                PageDotsView(layout: layout, mode: world.mode)
+                WorldView(world: world, layout: layout)
+                HintView(layout: layout, game: world.game)
+                GameOverView(layout: layout, game: world.game)
+            }
+            .frame(width: layout.size.width, height: layout.size.height)
+            .contentShape(Rectangle())
+            // 整個畫面共用一個手勢：短的是點一下，長的是畫一筆
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                    .onChanged { value in world.fingerMoved(to: value.location) }
+                    .updating($isTouching) { _, state, _ in state = true }
+            )
+            .ignoresSafeArea()
+        }
+        .onChange(of: isTouching) { _, touching in
+            if !touching { world.fingerLifted() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { world.fingerCancelled() }
+        }
+        .statusBarHidden()
+        .persistentSystemOverlays(.hidden)
+    }
+}
+
+#Preview {
+    DesktopView()
+}
