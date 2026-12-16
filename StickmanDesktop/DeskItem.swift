@@ -53,6 +53,10 @@ struct DeskItem: Identifiable {
     var ammo = 0
     /// 距離下一發還要幾秒
     var cooldown: CGFloat = 0
+    /// 這是火柴人原本的武器掉在地上變成的。它撿回去之後不會用壞。
+    var isStickmanOwn = false
+    /// 沒有人拿著、停在地上已經多久（秒）。對抗模式用它決定火柴人要不要去撿。
+    var restingTime: CGFloat = 0
     /// 剛被撞到時為 1，之後逐漸回到 0，畫面用它讓擋板閃一下
     var flash: CGFloat = 0
 
@@ -140,6 +144,20 @@ struct DeskItem: Identifiable {
             break
         }
         if maxHitPoints > hitPoints { hitPoints = maxHitPoints }
+    }
+
+    /// 火柴人原本的武器掉在地上時變成的物件。point 是它手的位置。
+    static func stickmanWeapon(gun: Bool, at point: CGPoint) -> DeskItem? {
+        // 劍：握柄、護手、劍身連成一筆。槍：槍管 30 點、握把 20 點的 L 形。
+        let outline: [CGPoint] = gun
+            ? [CGPoint(x: 30, y: 0), CGPoint(x: 20, y: 0), CGPoint(x: 10, y: 0),
+               CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 10), CGPoint(x: 0, y: 20)]
+            : [CGPoint(x: 0, y: 0), CGPoint(x: 8, y: 0), CGPoint(x: 8, y: -6),
+               CGPoint(x: 8, y: 6), CGPoint(x: 8, y: 0), CGPoint(x: 36, y: 0)]
+        let points = outline.map { CGPoint(x: point.x + $0.x - 15, y: point.y + $0.y) }
+        var item = DeskItem(points: points, kind: gun ? .lShape : .shortLine, forChallenge: true)
+        item?.isStickmanOwn = true
+        return item
     }
 
     /// 一把槍的子彈數

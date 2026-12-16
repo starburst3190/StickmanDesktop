@@ -173,7 +173,19 @@ struct WorldView: View {
                     y: hand.y + along.dy * forward + across.dy * side)
         }
 
+        // 撿來的武器是場上的物件，由 drawItems 畫；這裡只畫它原本的武器
+        guard game.holdsOwnWeapon else {
+            if game.muzzleFlash > 0,
+               let held = world.items.first(where: { $0.holder == .stickman }), case .gun = held.shape {
+                let muzzle = held.muzzle
+                context.fill(Path(ellipseIn: CGRect(x: muzzle.x - 5, y: muzzle.y - 5, width: 10, height: 10)),
+                             with: .color(Color(hex: 0xF0A030)))
+            }
+            return
+        }
         switch game.weapon {
+        case .fists:
+            break
         case .sword:
             var sword = Path()
             sword.move(to: point(-4))

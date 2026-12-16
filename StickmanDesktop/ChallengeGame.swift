@@ -59,7 +59,16 @@ struct Fragment {
 @Observable
 final class ChallengeGame {
     enum Phase { case idle, playing, over }
-    enum Weapon: String { case sword, gun }
+    /// 一次進攻用的武器。fists 是空手用腳踢。
+    enum Weapon: String { case sword, gun, fists }
+    /// 火柴人手上有什麼
+    enum Armament: Equatable {
+        /// 它原本的武器，種類看 weapon
+        case own
+        /// 從地上撿來的東西
+        case item(UUID)
+        case unarmed
+    }
 
     private(set) var phase: Phase = .idle
     /// 已經撐過的秒數
@@ -75,8 +84,9 @@ final class ChallengeGame {
     /// 結束畫面已經顯示多久（秒）。超過 0.8 秒才接受「點一下再來一次」。
     private(set) var overTime: CGFloat = 0
 
-    /// 火柴人手上的武器
+    /// 這次進攻用的武器
     private(set) var weapon: Weapon = .sword
+    private(set) var armament: Armament = .own
     private(set) var bullets: [Bullet] = []
     private(set) var fragments: [Fragment] = []
     /// 剛開槍時大於 0，畫面用它畫槍口的火光
@@ -123,8 +133,16 @@ final class ChallengeGame {
     private let fallGravity: CGFloat = 1400
     /// 被方框困住的秒數
     private let trapDuration: CGFloat = 2
-    /// 被玩家打中後，幾秒內不會再被打斷
+    /// 被玩家打中後，幾秒內不會再被打斷。這是開局時的值。
     private let knockImmunity: CGFloat = 2.5
+    /// 免疫時間在 rampTime 秒內逐漸增加這麼多秒；之後每 immunityCreep 秒再多 1 秒。
+    /// 沒有這個的話，一直打它就能讓它永遠完成不了一次進攻。
+    private let immunityGrowth: CGFloat = 2
+    private let immunityCreep: CGFloat = 30
+    /// 空手踢一下相當於幾發子彈
+    private let kickDamage = 2
+    /// 玩家的武器在地上放多久之後，拿著原本武器的火柴人才會考慮去換
+    private let swapDelay: CGFloat = 1.5
     /// 每次被擋增加的怒氣，以及怒氣每秒消退的量
     private let rageFromBlock: CGFloat = 0.06
     private let rageDecay: CGFloat = 0.03
@@ -142,8 +160,10 @@ final class ChallengeGame {
         var name: String
         /// true 表示自由落下：越掉越快，而且不會被擋板擋住
         var falls = false
-        /// 這段弧線結束時砍爆的 icon
+        /// 這段弧線結束時砍或踢的 icon
         var slashSlot: Int?
+        /// true 表示空手用腳踢，只造成傷害，不會直接打爆
+        var isKick = false
 
         func point(at t: CGFloat) -> CGPoint {
             let curve = 4 * t * (1 - t)
@@ -160,6 +180,8 @@ final class ChallengeGame {
         case arc(Arc)
         /// 邊跑邊往上開槍
         case strafe(toX: CGFloat)
+        /// 撿起腳邊的武器
+        case pickUp(UUID)
     }
 
     private enum Condition {
@@ -184,6 +206,13 @@ final class ChallengeGame {
     private var condition: Condition = .moving
     private var clock: CGFloat = 0
     private var knockCooldown: CGFloat = 0
+    /// 被打中後武器要掉下來。值是武器飛出去的方向。
+    private var pendingDrop: CGFloat?
+    /// 撿來的武器是哪一種
+    private var itemKind: Weapon = .sword
+    /// 變成空手之後已經去撿過武器、已經踢過幾次
+    private var triedFetch = false
+    private var kicksWhileUnarmed = 0
     private var strafeDirection: CGFloat = 1
     private var distanceSinceShot: CGFloat = 0
     /// 擋過子彈的擋板，以及是哪一次進攻的子彈。那一輪掃射結束後消失。
@@ -202,7 +231,15 @@ final class ChallengeGame {
     /// 這次進攻是不是教學：每種武器在一場裡第一次出現時為 true。
     /// 只有教學時才顯示說明文字、目標框、路線和彈道範圍。
     var isTutorialAttack: Bool {
-        phase == .playing && hintAttacks[weapon] == attackCount
+        phase == .playing && !isFetching && hintAttacks[weapon] == attackCount
+    }
+
+    /// 畫面要不要畫出火柴人原本的武器
+    var holdsOwnWeapon: Bool { armament == .own }
+
+    /// 正要去撿地上的武器
+    private var isFetching: Bool {
+        steps.contains { if case .pickUp = $0 { return true } else { return false } }
     }
 
     /// 教學時告訴玩家該怎麼擋
@@ -211,6 +248,7 @@ final class ChallengeGame {
         switch weapon {
         case .sword: return "畫長線擋住紅色虛線，或畫短線當劍抓起來打它"
         case .gun: return "它會邊跑邊往上開槍，在它頭上畫長線擋子彈"
+        case .fists: return "它空手時用腳踢，一個 icon 要踢兩下才會破"
         }
     }
 
@@ -233,6 +271,10 @@ final class ChallengeGame {
         knockCooldown = 0
         hintAttacks = [:]
         weapon = .sword
+        armament = .own
+        pendingDrop = nil
+        triedFetch = false
+        kicksWhileUnarmed = 0
         self.feet = feet
         interrupt()
         condition = .moving
@@ -246,6 +288,8 @@ final class ChallengeGame {
         icons = Self.freshIcons()
         bullets = []
         fragments = []
+        armament = .own
+        pendingDrop = nil
         interrupt()
         condition = .moving
     }
@@ -326,7 +370,9 @@ final class ChallengeGame {
         interrupt()
         condition = feet.y >= groundY - 1 ? .stunned(remaining: 1.0)
                                           : .falling(velocity: CGVector(dx: direction * 90, dy: -60))
-        knockCooldown = knockImmunity
+        knockCooldown = knockImmunity + immunityGrowth * min(elapsed, rampTime) / rampTime
+            + max(0, elapsed - rampTime) / immunityCreep
+        pendingDrop = direction
         logger.info("knocked")
         return true
     }
@@ -357,14 +403,23 @@ final class ChallengeGame {
 
             knockCooldown = max(0, knockCooldown - dt)
             tidy(&items, dt: dt)
+            if let direction = pendingDrop {
+                pendingDrop = nil
+                dropWeapon(direction: direction, fling: true, items: &items)
+            }
             advance(dt: dt, speed: speed, stickman: stickman, items: &items, layout: layout)
             if phase == .playing { stepBullets(dt: dt, items: &items, layout: layout) }
             if phase == .playing { updateHints(layout: layout) }
         }
 
         stickman.anger = phase == .playing ? intensity : 0
-        stickman.isHoldingSword = weapon == .sword
+        switch armament {
+        case .own: stickman.isHoldingSword = weapon == .sword
+        case .item: stickman.isHoldingSword = itemKind == .sword
+        case .unarmed: stickman.isHoldingSword = false
+        }
         stickman.place(x: feet.x, elevation: layout.groundY - feet.y)
+        attachHeldItem(stickman: stickman, items: &items, layout: layout)
     }
 
     private func advance(dt: CGFloat, speed: CGFloat, stickman: StickmanModel,
@@ -433,7 +488,7 @@ final class ChallengeGame {
                 logger.info("target gone slot=\(slot)")
             }
             if steps.isEmpty {
-                planAttack(layout: layout)
+                planAttack(layout: layout, items: &items)
                 progress = 0
             }
             guard let step = steps.first else { return }
@@ -442,7 +497,7 @@ final class ChallengeGame {
             case .windUp(let duration):
                 progress += dt / duration
                 switch weapon {
-                case .sword:
+                case .sword, .fists:
                     stickman.setAction(.none)
                     if let targetSlot {
                         // 看著要砍的 icon
@@ -486,6 +541,29 @@ final class ChallengeGame {
                     steps.removeFirst()
                     progress = 0
                     logger.info("strafe done")
+                    // 撿來的槍掃完一輪就沒子彈了
+                    wearHeldItem(&items)
+                }
+
+            case .pickUp(let id):
+                steps.removeFirst()
+                progress = 0
+                if let index = items.firstIndex(where: { $0.id == id && $0.holder == .none && $0.isResting }),
+                   abs(items[index].position.x - feet.x) < 40 {
+                    if items[index].isStickmanOwn {
+                        // 撿回自己掉的武器：恢復成原本的武器，不會用壞
+                        items.remove(at: index)
+                        armament = .own
+                        logger.info("picked up own weapon")
+                    } else {
+                        items[index].holder = .stickman
+                        if case .gun = items[index].shape { itemKind = .gun } else { itemKind = .sword }
+                        armament = .item(id)
+                        logger.info("picked up \(self.itemKind.rawValue, privacy: .public)")
+                    }
+                } else {
+                    // 被玩家先拿走了
+                    logger.info("fetch failed")
                 }
 
             case .arc(let arc):
@@ -494,7 +572,11 @@ final class ChallengeGame {
                 let t = min(progress, 1)
                 feet = arc.point(at: t)
                 stickman.face(direction: arc.facing)
-                stickman.setAction(arc.slashSlot == nil ? .jump(progress: t) : .slash(progress: t))
+                if arc.isKick {
+                    stickman.setAction(.kick(progress: t))
+                } else {
+                    stickman.setAction(arc.slashSlot == nil ? .jump(progress: t) : .slash(progress: t))
+                }
 
                 if !arc.falls, let id = barrierHit(from: previous, to: feet, items: items) {
                     // 撞到擋板：擋板斷掉，火柴人往後彈開，掉回 dock
@@ -510,7 +592,15 @@ final class ChallengeGame {
                     steps.removeFirst()
                     progress = 0
                     logger.info("\(arc.name, privacy: .public) done")
-                    if let slot = arc.slashSlot { burst(slot: slot, by: "sword", layout: layout) }
+                    if let slot = arc.slashSlot {
+                        if arc.isKick {
+                            kick(slot: slot, layout: layout)
+                        } else {
+                            burst(slot: slot, by: "sword", layout: layout)
+                            // 撿來的劍每砍一次少一點耐久度
+                            wearHeldItem(&items)
+                        }
+                    }
                 }
             }
         }
@@ -535,8 +625,11 @@ final class ChallengeGame {
 
     // MARK: 進攻規劃
 
-    /// 從 dock 開始一次新的進攻：隨機選武器，排出步驟
-    private func planAttack(layout: DeskLayout) {
+    /// 從 dock 開始下一個行動。
+    /// - 拿著原本的武器：隨機選劍或槍進攻。地上有放了一陣子的武器時，有一半機率丟掉手上的去換。
+    /// - 拿著撿來的武器：用它進攻。
+    /// - 空手：先去撿地上最近的武器；沒得撿或沒撿到就上去踢一次 icon；踢完還是空手才拿回原本的武器。
+    private func planAttack(layout: DeskLayout, items: inout [DeskItem]) {
         guard icons.contains(where: \.isAlive) else {
             finish()
             return
@@ -546,27 +639,159 @@ final class ChallengeGame {
             return
         }
 
-        // 隨機選武器，同一種最多連續兩次
+        switch armament {
+        case .unarmed:
+            if !triedFetch, let target = looseWeapon(in: items, restedFor: 0) {
+                triedFetch = true
+                steps = [.run(toX: target.position.x), .pickUp(target.id)]
+                logger.info("fetch")
+                return
+            }
+            if kicksWhileUnarmed == 0 {
+                kicksWhileUnarmed = 1
+                beginAttack(with: .fists)
+                planSword(layout: layout, kick: true)
+                return
+            }
+            armament = .own
+            logger.info("rearm")
+        case .item:
+            beginAttack(with: itemKind)
+            if itemKind == .gun {
+                planStrafe(layout: layout)
+            } else {
+                planSword(layout: layout, kick: false)
+            }
+            return
+        case .own:
+            if forcedWeapon == nil, let target = looseWeapon(in: items, restedFor: swapDelay), Bool.random() {
+                // 丟掉手上的武器，去撿玩家留在地上的
+                dropWeapon(direction: target.position.x > feet.x ? -1 : 1, fling: false, items: &items)
+                triedFetch = true
+                steps = [.run(toX: target.position.x), .pickUp(target.id)]
+                logger.info("swap")
+                return
+            }
+        }
+
+        // 原本的武器：隨機選劍或槍，同一種最多連續兩次
         var next: Weapon = Bool.random() ? .sword : .gun
         if weaponStreak >= 2, next == weapon { next = weapon == .sword ? .gun : .sword }
         if let forcedWeapon { next = forcedWeapon }
         weaponStreak = next == weapon ? weaponStreak + 1 : 1
-        weapon = next
-        attackCount += 1
-        if hintAttacks[weapon] == nil { hintAttacks[weapon] = attackCount }
+        beginAttack(with: next)
 
         switch weapon {
-        case .sword: planSword(layout: layout)
+        case .sword, .fists: planSword(layout: layout, kick: false)
         case .gun: planStrafe(layout: layout)
         }
+    }
+
+    private func beginAttack(with kind: Weapon) {
+        weapon = kind
+        attackCount += 1
+        if hintAttacks[kind] == nil { hintAttacks[kind] = attackCount }
+    }
+
+    // MARK: 武器
+
+    /// 地上最近的一把可以撿的劍或槍，至少已經在地上放了 seconds 秒
+    private func looseWeapon(in items: [DeskItem], restedFor seconds: CGFloat) -> DeskItem? {
+        items.filter { item in
+            guard item.holder == .none, item.isResting, item.restingTime >= seconds else { return false }
+            switch item.shape {
+            case .sword, .gun: return true
+            case .ball, .box, .ink, .barrier: return false
+            }
+        }
+        .min { abs($0.position.x - feet.x) < abs($1.position.x - feet.x) }
+    }
+
+    /// 手上的武器掉到地上，變成空手。
+    /// 原本的武器會變成一個場上的物件，玩家可以抓起來用。
+    /// - Parameter fling: true 表示被打飛，false 表示自己丟在腳邊
+    private func dropWeapon(direction: CGFloat, fling: Bool, items: inout [DeskItem]) {
+        let hand = CGPoint(x: feet.x, y: feet.y - 44)
+        var dropped: Int?
+        switch armament {
+        case .unarmed:
+            return
+        case .item(let id):
+            dropped = items.firstIndex { $0.id == id }
+        case .own:
+            if let item = DeskItem.stickmanWeapon(gun: weapon == .gun, at: hand) {
+                items.append(item)
+                dropped = items.count - 1
+            }
+        }
+        if let dropped {
+            items[dropped].holder = .none
+            items[dropped].isResting = false
+            items[dropped].isThreat = false
+            items[dropped].restingTime = 0
+            items[dropped].velocity = fling ? CGVector(dx: direction * 170, dy: -260)
+                                            : CGVector(dx: direction * 40, dy: -120)
+        }
+        disarm()
+        logger.info("weapon dropped")
+    }
+
+    private func disarm() {
+        armament = .unarmed
+        triedFetch = false
+        kicksWhileUnarmed = 0
+    }
+
+    /// 撿來的武器用過一次：劍少一點耐久度，槍直接用完。用完就消失，火柴人變成空手。
+    private func wearHeldItem(_ items: inout [DeskItem]) {
+        guard case .item(let id) = armament,
+              let index = items.firstIndex(where: { $0.id == id }) else { return }
+        if case .sword = items[index].shape {
+            guard items[index].maxHitPoints > 0 else { return }
+            items[index].hitPoints -= 1
+            guard items[index].hitPoints <= 0 else { return }
+        }
+        brokenStrokes.append(items[index].worldPoints)
+        items.remove(at: index)
+        disarm()
+        logger.info("held weapon used up")
+    }
+
+    /// 把撿來的武器接在前手上，方向沿著前臂
+    private func attachHeldItem(stickman: StickmanModel, items: inout [DeskItem], layout: DeskLayout) {
+        guard case .item(let id) = armament else { return }
+        guard let index = items.firstIndex(where: { $0.id == id }) else {
+            disarm()
+            return
+        }
+        let skeleton = stickman.skeleton(groundY: layout.groundY)
+        let hand = skeleton.frontHand
+        let dx = hand.x - skeleton.frontElbow.x
+        let dy = hand.y - skeleton.frontElbow.y
+        let norm = max(hypot(dx, dy), 0.001)
+        let angle = atan2(dy, dx)
+        switch items[index].shape {
+        case .sword(let length):
+            // 握柄在筆畫起點，所以劍的中心在手往外半個劍長的位置
+            items[index].position = CGPoint(x: hand.x + dx / norm * length / 2, y: hand.y + dy / norm * length / 2)
+        case .gun(let width, _):
+            // 槍管的後端在手上
+            let rear = DeskItem.rotate(CGPoint(x: -width / 2, y: items[index].muzzleLocal.y), by: angle)
+            items[index].position = CGPoint(x: hand.x - rear.x, y: hand.y - rear.y)
+        case .ball, .box, .ink, .barrier:
+            break
+        }
+        items[index].rotation = angle
+        items[index].velocity = .zero
     }
 
     private var currentWindUp: CGFloat {
         hintAttacks[weapon] == attackCount ? firstWindUpTime : windUpTime
     }
 
-    /// 劍：從最低一排隨機選一個 icon，蹬牆上去砍爆它再落回 dock
-    private func planSword(layout: DeskLayout) {
+    /// 劍：從最低一排隨機選一個 icon，蹬牆上去砍爆它再落回 dock。
+    /// kick 為 true 時是空手，路線一樣，最後改成用腳踢。
+    private func planSword(layout: DeskLayout, kick: Bool) {
         let ground = layout.groundY
         let alive = icons.filter(\.isAlive)
         let lowestRow = alive.map { $0.slot / DeskLayout.columns }.max() ?? 0
@@ -611,14 +836,14 @@ final class ChallengeGame {
         let reach = abs(strike.x - position.x)
         route.append(.arc(Arc(from: position, to: strike, lift: 24 + 0.08 * reach,
                               duration: 0.4 + reach / 420, facing: outward,
-                              name: "slash", slashSlot: target.slot)))
+                              name: kick ? "kick" : "slash", slashSlot: target.slot, isKick: kick)))
 
         let landing = CGPoint(x: min(max(strike.x + outward * 14, 30), layout.size.width - 30), y: ground)
         route.append(.arc(Arc(from: strike, to: landing,
                               duration: max(0.25, sqrt(2 * (ground - strike.y) / fallGravity)),
                               facing: outward, name: "drop", falls: true)))
         steps = route
-        logger.info("attack \(self.attackCount) weapon=sword slot=\(target.slot) wall=\(useLeftWall ? "left" : "right", privacy: .public) wallkicks=\(heights.count - 1)")
+        logger.info("attack \(self.attackCount) weapon=\(self.weapon.rawValue, privacy: .public) slot=\(target.slot) wall=\(useLeftWall ? "left" : "right", privacy: .public) wallkicks=\(heights.count - 1)")
     }
 
     /// 槍：跑到 dock 比較近的一端，預告之後邊跑邊開槍到另一端
@@ -639,14 +864,14 @@ final class ChallengeGame {
     private func updateHints(layout: DeskLayout) {
         var route: [CGPoint] = []
         var lanes: ClosedRange<CGFloat>?
-        guard case .moving = condition, !steps.isEmpty else {
+        guard case .moving = condition, !steps.isEmpty, !isFetching else {
             routeHint = []
             gunLanes = nil
             return
         }
 
         switch weapon {
-        case .sword:
+        case .sword, .fists:
             route.append(bodyCenter)
             for (index, step) in steps.enumerated() {
                 switch step {
@@ -658,7 +883,7 @@ final class ChallengeGame {
                         let point = arc.point(at: start + (1 - start) * CGFloat(sample) / 8)
                         route.append(CGPoint(x: point.x, y: point.y - 32))
                     }
-                case .arc, .windUp, .strafe:
+                case .arc, .windUp, .strafe, .pickUp:
                     break
                 }
             }
@@ -755,6 +980,16 @@ final class ChallengeGame {
         }
     }
 
+    /// 空手踢到 icon：算 kickDamage 發子彈的傷害，夠了才會爆
+    private func kick(slot: Int, layout: DeskLayout) {
+        guard let index = icons.firstIndex(where: { $0.slot == slot && $0.isAlive }) else { return }
+        icons[index].hits += kickDamage
+        icons[index].shakeAmount = 5
+        if icons[index].hits >= iconToughness {
+            burst(slot: slot, by: "kick", layout: layout)
+        }
+    }
+
     /// icon 爆開：從格線上移除，原地噴出碎片
     private func burst(slot: Int, by cause: String, layout: DeskLayout) {
         guard let index = icons.firstIndex(where: { $0.slot == slot && $0.isAlive }) else { return }
@@ -842,13 +1077,16 @@ final class ChallengeGame {
         spentBarriers[id] = nil
     }
 
-    /// 更新擋板的閃爍；物件太多時移除最舊的（玩家抓著的和困住火柴人的方框除外）
+    /// 更新擋板的閃爍和物件停在地上的時間；物件太多時移除最舊的
+    /// （玩家或火柴人拿著的、困住火柴人的方框除外）
     private func tidy(_ items: inout [DeskItem], dt: CGFloat) {
         for index in items.indices {
             items[index].flash = max(0, items[index].flash - 4 * dt)
+            let onGround = items[index].isResting && items[index].holder == .none
+            items[index].restingTime = onGround ? items[index].restingTime + dt : 0
         }
         while items.count > 12 {
-            guard let index = items.firstIndex(where: { !$0.isHeldByFinger && $0.id != trapBoxID }) else { break }
+            guard let index = items.firstIndex(where: { $0.holder == .none && $0.id != trapBoxID }) else { break }
             brokenStrokes.append(items[index].worldPoints)
             items.remove(at: index)
         }
