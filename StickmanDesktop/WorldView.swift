@@ -17,6 +17,7 @@ struct WorldView: View {
                 // 拿在手上的劍畫在火柴人前面
                 drawItems(in: &context, held: true)
                 if world.mode == .challenge { drawBattle(in: &context) }
+                drawShots(in: &context)
                 drawFingerRing(in: &context)
                 drawLiveStroke(in: &context)
             }
@@ -41,6 +42,19 @@ struct WorldView: View {
             context.stroke(path(through: item.worldPoints, closed: item.isClosed),
                            with: .color(color), style: inkStyle)
         }
+    }
+
+    /// 玩家的槍射出的子彈：沿著飛行方向的短線
+    private func drawShots(in context: inout GraphicsContext) {
+        guard !world.shots.isEmpty else { return }
+        var path = Path()
+        for shot in world.shots {
+            let speed = max(hypot(shot.velocity.dx, shot.velocity.dy), 0.001)
+            path.move(to: shot.position)
+            path.addLine(to: CGPoint(x: shot.position.x - shot.velocity.dx / speed * 9,
+                                     y: shot.position.y - shot.velocity.dy / speed * 9))
+        }
+        context.stroke(path, with: .color(.ink), style: StrokeStyle(lineWidth: 3, lineCap: .round))
     }
 
     private func drawLiveStroke(in context: inout GraphicsContext) {

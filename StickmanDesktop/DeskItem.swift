@@ -9,6 +9,8 @@ struct DeskItem: Identifiable {
         case sword(length: CGFloat)
         case ball(radius: CGFloat)
         case box(width: CGFloat, height: CGFloat)
+        /// L 形。長的那一段是槍管，沿著物件座標系的 x 軸；width、height 是轉正後的外框大小。
+        case gun(width: CGFloat, height: CGFloat)
         /// 還沒有反應的筆畫（長橫線、長直線），留在原地
         case ink
         /// 對抗模式的擋板：留在原地，被火柴人撞到會扣耐久度
@@ -17,7 +19,7 @@ struct DeskItem: Identifiable {
 
     let id = UUID()
     let shape: Shape
-    let localPoints: [CGPoint]
+    private(set) var localPoints: [CGPoint]
 
     /// 物件中心的螢幕座標
     var position: CGPoint
@@ -43,6 +45,14 @@ struct DeskItem: Identifiable {
     /// 對抗模式的耐久度：擋板還能擋幾次、武器還能打中幾次，歸零就消失。沙盒裡是 0，代表不會壞。
     var hitPoints = 0
     var maxHitPoints = 0
+    /// 槍口在物件座標系的位置
+    var muzzleLocal: CGPoint = .zero
+    /// 握把在槍管的哪一側：物件座標系 y 的正負號
+    var gripSide: CGFloat = 1
+    /// 槍剩下的子彈數
+    var ammo = 0
+    /// 距離下一發還要幾秒
+    var cooldown: CGFloat = 0
     /// 剛被撞到時為 1，之後逐漸回到 0，畫面用它讓擋板閃一下
     var flash: CGFloat = 0
 
@@ -86,6 +96,28 @@ struct DeskItem: Identifiable {
             localPoints = points.map {
                 Self.rotate(CGPoint(x: $0.x - fit.center.x, y: $0.y - fit.center.y), by: -fit.angle)
             }
+        case .lShape:
+            guard let cornerIndex = StrokeClassifier.lCorner(points) else { return nil }
+            let corner = points[cornerIndex]
+            let firstArm = hypot(first.x - corner.x, first.y - corner.y)
+            let lastArm = hypot(last.x - corner.x, last.y - corner.y)
+            // 長的那一段是槍管，槍口在它的末端
+            let muzzle = firstArm >= lastArm ? first : last
+            let angle = atan2(muzzle.y - corner.y, muzzle.x - corner.x)
+            let turned = points.map { Self.rotate(CGPoint(x: $0.x - corner.x, y: $0.y - corner.y), by: -angle) }
+            let frame = StrokeClassifier.boundingBox(turned)
+            let middle = CGPoint(x: frame.midX, y: frame.midY)
+            let offset = Self.rotate(middle, by: angle)
+            shape = .gun(width: frame.width, height: frame.height)
+            position = CGPoint(x: corner.x + offset.x, y: corner.y + offset.y)
+            rotation = angle
+            localPoints = turned.map { CGPoint(x: $0.x - middle.x, y: $0.y - middle.y) }
+            muzzleLocal = CGPoint(x: max(firstArm, lastArm) - middle.x, y: -middle.y)
+            // 槍管在外框的一側，握把往另一側伸出去
+            gripSide = middle.y >= 0 ? 1 : -1
+            ammo = Self.gunAmmo
+            // 火柴人不會去碰槍
+            isDone = true
         case .longHorizontal, .longVertical:
             shape = .ink
             position = center
@@ -104,10 +136,39 @@ struct DeskItem: Identifiable {
         case .box:
             isThreat = true
             if forChallenge { maxHitPoints = 1 }
-        case .ink, .barrier:
+        case .gun, .ink, .barrier:
             break
         }
         if maxHitPoints > hitPoints { hitPoints = maxHitPoints }
+    }
+
+    /// 一把槍的子彈數
+    static let gunAmmo = 6
+    /// 兩發之間的間隔（秒）
+    static let gunInterval: CGFloat = 0.5
+
+    /// 放手後會掉下來的東西
+    var isLoose: Bool {
+        switch shape {
+        case .sword, .ball, .box, .gun: return true
+        case .ink, .barrier: return false
+        }
+    }
+
+    /// 槍的握把朝上時把筆跡上下翻過來，讓握把朝下。槍管接近垂直時不動。
+    /// 回傳 true 表示翻了，呼叫的人要把抓握點的 y 也反過來。
+    mutating func keepGripDown() -> Bool {
+        guard case .gun = shape, gripSide * cos(rotation) < -0.25 else { return false }
+        localPoints = localPoints.map { CGPoint(x: $0.x, y: -$0.y) }
+        muzzleLocal.y = -muzzleLocal.y
+        gripSide = -gripSide
+        return true
+    }
+
+    /// 槍口的螢幕座標
+    var muzzle: CGPoint {
+        let turned = Self.rotate(muzzleLocal, by: rotation)
+        return CGPoint(x: position.x + turned.x, y: position.y + turned.y)
     }
 
     var isHeldByFinger: Bool {
@@ -115,11 +176,11 @@ struct DeskItem: Identifiable {
         return false
     }
 
-    /// 可以拿來打火柴人的東西
+    /// 碰到火柴人就能把它打退的東西。槍靠子彈，不算在內。
     var isWeapon: Bool {
         switch shape {
         case .sword, .ball, .box: return true
-        case .ink, .barrier: return false
+        case .gun, .ink, .barrier: return false
         }
     }
 
@@ -135,7 +196,7 @@ struct DeskItem: Identifiable {
     var isClosed: Bool {
         switch shape {
         case .ball, .box: return true
-        case .sword, .ink, .barrier: return false
+        case .sword, .gun, .ink, .barrier: return false
         }
     }
 
@@ -144,7 +205,7 @@ struct DeskItem: Identifiable {
         switch shape {
         case .sword(let length): return length / 2
         case .ball(let radius): return radius
-        case .box(let width, _): return width / 2
+        case .box(let width, _), .gun(let width, _): return width / 2
         case .ink, .barrier: return 0
         }
     }
@@ -154,7 +215,7 @@ struct DeskItem: Identifiable {
         switch shape {
         case .sword: return 2.5
         case .ball(let radius): return radius
-        case .box(_, let height): return height / 2
+        case .box(_, let height), .gun(_, let height): return height / 2
         case .ink, .barrier: return 0
         }
     }
@@ -165,7 +226,7 @@ struct DeskItem: Identifiable {
         case .sword: return 10
         case .ball(let radius): return radius + 9
         case .box(let width, _): return width / 2 + 11
-        case .ink, .barrier: return 0
+        case .gun, .ink, .barrier: return 0
         }
     }
 
@@ -209,7 +270,7 @@ struct DeskItem: Identifiable {
             }
             rotation += velocity.dx / radius * dt
 
-        case .sword:
+        case .sword, .gun:
             // 落下時逐漸轉平
             let flat: CGFloat = cos(rotation) >= 0 ? 0 : (rotation > 0 ? .pi : -.pi)
             rotation += (flat - rotation) * min(1, 7 * dt)

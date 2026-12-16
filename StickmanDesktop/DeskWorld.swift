@@ -30,6 +30,7 @@ final class DeskWorld {
     private(set) var mode: Mode = .sandbox
     /// 玩家的東西打中火柴人的次數
     private(set) var hitCount = 0
+    private(set) var shots: [Shot] = []
     private(set) var items: [DeskItem] = []
     /// 正在畫、還沒放開的筆畫
     private(set) var liveStroke: [CGPoint] = []
@@ -58,6 +59,13 @@ final class DeskWorld {
         case flinch(start: Date)
     }
 
+    /// 玩家的槍射出的子彈
+    struct Shot {
+        var position: CGPoint
+        var velocity: CGVector
+        var age: CGFloat = 0
+    }
+
     /// 這次按下去是在做什麼
     private enum Touch {
         case none
@@ -71,6 +79,10 @@ final class DeskWorld {
     private let swingHitSpeed: CGFloat = 220
     /// 丟出去或落下的東西要多快才算打中
     private let thrownHitSpeed: CGFloat = 110
+    /// 玩家子彈的速度（點/秒）
+    private let shotSpeed: CGFloat = 620
+    /// 槍每秒最多轉多少弧度去瞄準
+    private let aimRate: CGFloat = 7
     /// 手指離筆跡多近算抓到
     private let grabRadius: CGFloat = 24
 
@@ -160,6 +172,7 @@ final class DeskWorld {
                 // 結束畫面：點一下再來一次
                 if game.phase == .over, game.overTime > 0.8, let layout {
                     items = []
+                    shots = []
                     game.start(feet: CGPoint(x: stickman.x, y: layout.groundY))
                 }
             } else {
@@ -222,6 +235,8 @@ final class DeskWorld {
         let offset = CGPoint(x: point.x - item.position.x, y: point.y - item.position.y)
         items[index].holder = .finger(grab: DeskItem.rotate(offset, by: -item.rotation))
         items[index].velocity = .zero
+        // 剛抓起來的槍至少等 0.3 秒才開第一槍
+        items[index].cooldown = max(items[index].cooldown, 0.3)
         touch = .grabbing(item.id)
         heldTrail = []
         // 火柴人正在踢、推或站在上面的東西被拿走：它停下原本的動作
@@ -254,6 +269,14 @@ final class DeskWorld {
             centre = CGPoint(x: fingerPoint.x + dx / length * reach, y: fingerPoint.y + dy / length * reach)
             item.position = centre
             item.rotation = atan2(centre.y - fingerPoint.y, centre.x - fingerPoint.x) - atan2(-grab.y, -grab.x)
+        } else if case .gun = item.shape,
+                  let aim = aimAngle(from: fingerPoint, barrelOffset: item.muzzleLocal.y - grab.y) {
+            // 槍：抓的那一點固定在手指上，槍管以有限的速度轉向火柴人
+            let difference = atan2(sin(aim - item.rotation), cos(aim - item.rotation))
+            let step = aimRate * dt
+            item.rotation += min(max(difference, -step), step)
+            let offset = DeskItem.rotate(grab, by: item.rotation)
+            item.position = CGPoint(x: fingerPoint.x - offset.x, y: fingerPoint.y - offset.y)
         } else {
             // 其他東西只平移，不轉動，所以盾可以保持水平
             let offset = DeskItem.rotate(grab, by: item.rotation)
@@ -286,10 +309,10 @@ final class DeskWorld {
         }
         heldTrail = []
         items[index].holder = .none
-        if items[index].isWeapon {
+        if items[index].isLoose {
             items[index].velocity = velocity
             items[index].isResting = false
-            items[index].isThreat = true
+            items[index].isThreat = items[index].isWeapon
         } else {
             // 盾和筆跡放手後留在原地
             items[index].velocity = .zero
@@ -297,15 +320,88 @@ final class DeskWorld {
         logger.info("release v=\(Int(hypot(velocity.dx, velocity.dy)))")
     }
 
+    // MARK: 槍
+
+    /// 火柴人身體的中段。對抗模式沒有在進行時沒有目標。
+    private var aimTarget: CGPoint? {
+        guard let layout else { return nil }
+        if mode == .challenge, game.phase != .playing { return nil }
+        return CGPoint(x: stickman.x, y: layout.groundY - stickman.elevation - 34)
+    }
+
+    /// 槍要轉到哪個角度，槍管的延長線才會通過火柴人。
+    /// point 是手指的位置，barrelOffset 是槍管中心線在抓握點旁邊多遠（物件座標系的 y）。
+    /// 抓在握把上時槍管和手指不在同一條線上，所以不能直接用手指到火柴人的方向。
+    private func aimAngle(from point: CGPoint, barrelOffset: CGFloat) -> CGFloat? {
+        guard let target = aimTarget else { return nil }
+        let distance = hypot(target.x - point.x, target.y - point.y)
+        guard distance > abs(barrelOffset) + 1 else { return nil }
+        return atan2(target.y - point.y, target.x - point.x) - asin(barrelOffset / distance)
+    }
+
+    /// 玩家抓著的槍對準火柴人之後，每隔一段時間開一槍，子彈用完就消失
+    private func fireHeldGun(dt: CGFloat) {
+        guard case .grabbing(let id) = touch,
+              let index = items.firstIndex(where: { $0.id == id }),
+              case .gun = items[index].shape else { return }
+        items[index].cooldown = max(0, items[index].cooldown - dt)
+        guard items[index].cooldown <= 0, case .finger(let grab) = items[index].holder,
+              let aim = aimAngle(from: fingerPoint, barrelOffset: items[index].muzzleLocal.y - grab.y) else { return }
+        let rotation = items[index].rotation
+        let error = atan2(sin(aim - rotation), cos(aim - rotation))
+        guard abs(error) < 0.12 else { return }
+
+        shots.append(Shot(position: items[index].muzzle,
+                          velocity: CGVector(dx: cos(rotation) * shotSpeed, dy: sin(rotation) * shotSpeed)))
+        items[index].cooldown = DeskItem.gunInterval
+        items[index].ammo -= 1
+        logger.info("fire left=\(self.items[index].ammo)")
+        if items[index].ammo <= 0 {
+            fadingStrokes.append(FadingStroke(points: items[index].worldPoints, start: now))
+            items.remove(at: index)
+            touch = .spent
+        }
+    }
+
+    /// 移動玩家的子彈。碰到火柴人的身體就消失，並把它打退。
+    private func stepShots(dt: CGFloat, layout: DeskLayout) {
+        guard !shots.isEmpty else { return }
+        let body = bodySegment(layout: layout)
+        var kept: [Shot] = []
+        for var shot in shots {
+            let previous = shot.position
+            shot.position.x += shot.velocity.dx * dt
+            shot.position.y += shot.velocity.dy * dt
+            shot.age += dt
+            if segmentDistance(previous, shot.position, body.low, body.high) <= bodyRadius {
+                if strike(direction: shot.velocity.dx >= 0 ? 1 : -1, layout: layout) {
+                    hitCount += 1
+                    logger.info("shot hit")
+                }
+                continue
+            }
+            let bounds = CGRect(origin: .zero, size: layout.size).insetBy(dx: -20, dy: -20)
+            if shot.age < 2, bounds.contains(shot.position) { kept.append(shot) }
+        }
+        shots = kept
+    }
+
+    private let bodyRadius: CGFloat = 11
+
+    /// 火柴人身體的範圍：腳上方 8 點到 60 點的線段
+    private func bodySegment(layout: DeskLayout) -> (low: CGPoint, high: CGPoint) {
+        let feetY = layout.groundY - stickman.elevation
+        return (CGPoint(x: stickman.x, y: feetY - 8), CGPoint(x: stickman.x, y: feetY - 60))
+    }
+
     // MARK: 打中火柴人
 
     /// 物件這一格掃過的範圍有沒有碰到火柴人的身體，而且速度夠快
     private func checkHits(dt: CGFloat, layout: DeskLayout) {
         guard dt > 0 else { return }
-        let feetY = layout.groundY - stickman.elevation
-        let bodyLow = CGPoint(x: stickman.x, y: feetY - 8)
-        let bodyHigh = CGPoint(x: stickman.x, y: feetY - 60)
-        let bodyRadius: CGFloat = 11
+        let body = bodySegment(layout: layout)
+        let bodyLow = body.low
+        let bodyHigh = body.high
 
         var samples: [UUID: [CGPoint]] = [:]
         var trails: [UUID: [(time: Date, points: [CGPoint])]] = [:]
@@ -410,6 +506,7 @@ final class DeskWorld {
         guard newMode != mode else { return }
         mode = newMode
         items = []
+        shots = []
         fadingStrokes = []
         stickman.isHoldingSword = false
         stickman.setAction(.none)
@@ -465,11 +562,19 @@ final class DeskWorld {
         fadingStrokes.removeAll { now.timeIntervalSince($0.start) > FadingStroke.duration }
 
         moveHeldItem(dt: dt, now: now)
+        fireHeldGun(dt: dt)
         let walls = layout.dockFrame.minX...layout.dockFrame.maxX
         for index in items.indices {
             items[index].step(dt: dt, groundY: layout.groundY, walls: walls)
         }
+        for index in items.indices where items[index].keepGripDown() {
+            // 筆跡上下翻了，抓握點也要跟著翻，槍才不會跳一下
+            if case .finger(let grab) = items[index].holder {
+                items[index].holder = .finger(grab: CGPoint(x: grab.x, y: -grab.y))
+            }
+        }
         checkHits(dt: dt, layout: layout)
+        stepShots(dt: dt, layout: layout)
 
         if mode == .challenge {
             game.update(dt: dt, stickman: stickman, items: &items, layout: layout)
@@ -656,7 +761,7 @@ final class DeskWorld {
             activity = .kick(item: item.id, start: now, didHit: false)
         case .box:
             activity = .push(item: item.id, start: now)
-        case .ink, .barrier:
+        case .gun, .ink, .barrier:
             items[index].isDone = true
             activity = .wander
         }

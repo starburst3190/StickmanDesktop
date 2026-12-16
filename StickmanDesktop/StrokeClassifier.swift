@@ -8,6 +8,7 @@ enum StrokeKind: String {
     case longVertical     // 長直線：梯子（之後的步驟）
     case circle           // 圓：球
     case box              // 方框：箱子
+    case lShape           // L 形：槍
     case unknown
 }
 
@@ -48,6 +49,9 @@ enum StrokeClassifier {
             } else {
                 kind = .unknown
             }
+        } else if lCorner(points) != nil {
+            // 要排在直線之前：握把短或夾角較開的 L，頭尾距離也接近路徑長度
+            kind = .lShape
         } else if gap / length > 0.82 {
             // 頭尾距離接近路徑長度：直線
             if gap <= shortLineLimit {
@@ -60,11 +64,80 @@ enum StrokeClassifier {
         }
 
         // 在 Xcode 的 console 可以看到每一筆的判斷依據，調整門檻時使用
-        let summary = String(format: "kind=%@ length=%.0f gap=%.0f fill=%.2f aspect=%.2f size=%.0fx%.0f tilt=%.0f",
+        var summary = String(format: "kind=%@ length=%.0f gap=%.0f fill=%.2f aspect=%.2f size=%.0fx%.0f tilt=%.0f",
                              kind.rawValue, length, gap, fill, aspect, bounds.width, bounds.height,
                              fit.angle * 180 / .pi)
+        if let bend = bend(points) {
+            summary += String(format: " arms=%.0f/%.0f angle=%.0f straight=%.2f dev=%.2f",
+                              bend.firstArm, bend.lastArm, bend.angle, bend.straightness, bend.deviation)
+        }
         logger.info("\(summary, privacy: .public)")
         return kind
+    }
+
+    /// 把筆畫在離頭尾連線最遠的那一點分成兩段之後量到的數字
+    struct Bend {
+        /// 轉角在 points 裡的位置
+        var corner: Int
+        /// 兩段各自的頭尾距離
+        var firstArm: CGFloat
+        var lastArm: CGFloat
+        /// 兩段的夾角（度）
+        var angle: CGFloat
+        /// 兩段的「頭尾距離 ÷ 路徑長度」取較小的，直線接近 1
+        var straightness: CGFloat
+        /// 兩段的「離連線最遠的距離 ÷ 頭尾距離」取較大的，直線接近 0
+        var deviation: CGFloat
+    }
+
+    static func bend(_ points: [CGPoint]) -> Bend? {
+        guard points.count >= 5, let first = points.first, let last = points.last else { return nil }
+        let chord = hypot(last.x - first.x, last.y - first.y)
+        guard chord > 1 else { return nil }
+
+        var corner = 0
+        var farthest: CGFloat = 0
+        for (index, point) in points.enumerated() {
+            let distance = abs((last.x - first.x) * (first.y - point.y) - (first.x - point.x) * (last.y - first.y)) / chord
+            if distance > farthest {
+                farthest = distance
+                corner = index
+            }
+        }
+        guard corner > 0, corner < points.count - 1 else { return nil }
+
+        let turn = points[corner]
+        let firstArm = Array(points[...corner])
+        let lastArm = Array(points[corner...])
+        let a = hypot(turn.x - first.x, turn.y - first.y)
+        let b = hypot(last.x - turn.x, last.y - turn.y)
+        guard a > 1, b > 1 else { return nil }
+        let cosine = ((first.x - turn.x) * (last.x - turn.x) + (first.y - turn.y) * (last.y - turn.y)) / (a * b)
+        return Bend(corner: corner, firstArm: a, lastArm: b,
+                    angle: acos(min(max(cosine, -1), 1)) * 180 / .pi,
+                    straightness: min(a / pathLength(firstArm), b / pathLength(lastArm)),
+                    deviation: max(maxDeviation(firstArm) / a, maxDeviation(lastArm) / b))
+    }
+
+    /// L 形：兩段直線以接近直角相接。回傳轉角在 points 裡的位置，不是 L 形就回傳 nil。
+    /// 弧線會因為兩段不夠直或夾角太大而被排除；偏差門檻再放寬的話，小弧線會被當成 L 形。
+    static func lCorner(_ points: [CGPoint]) -> Int? {
+        guard let bend = bend(points) else { return nil }
+        let short = min(bend.firstArm, bend.lastArm)
+        let long = max(bend.firstArm, bend.lastArm)
+        guard short >= 20, long <= 170, short / long >= 0.25,
+              bend.straightness >= 0.86, bend.deviation <= 0.145,
+              bend.angle >= 66, bend.angle <= 114 else { return nil }
+        return bend.corner
+    }
+
+    /// 各點離頭尾連線的最大距離
+    static func maxDeviation(_ points: [CGPoint]) -> CGFloat {
+        guard let first = points.first, let last = points.last else { return 0 }
+        let chord = max(hypot(last.x - first.x, last.y - first.y), 0.001)
+        return points.map {
+            abs((last.x - first.x) * (first.y - $0.y) - (first.x - $0.x) * (last.y - first.y)) / chord
+        }.max() ?? 0
     }
 
     static func pathLength(_ points: [CGPoint]) -> CGFloat {
