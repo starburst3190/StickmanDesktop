@@ -418,6 +418,20 @@ final class ChallengeGame {
             condition = next >= 1 ? .moving : .hitting(item: id, progress: next, didHit: hit)
 
         case .moving:
+            // 要砍的 icon 已經不在了（例如被上一輪還在飛的子彈打爆）：放棄這次進攻。
+            // 在半空中就先落回地面，再選新的目標。
+            if let slot = pendingSlashSlot, !icons.contains(where: { $0.slot == slot && $0.isAlive }) {
+                let airborne = feet.y < ground - 1
+                interrupt()
+                if airborne {
+                    let outward: CGFloat = feet.x < layout.size.width / 2 ? 1 : -1
+                    let landing = CGPoint(x: min(max(feet.x + outward * 20, 30), layout.size.width - 30), y: ground)
+                    steps = [.arc(Arc(from: feet, to: landing,
+                                      duration: max(0.25, sqrt(2 * (ground - feet.y) / fallGravity)),
+                                      facing: outward, name: "drop", falls: true))]
+                }
+                logger.info("target gone slot=\(slot)")
+            }
             if steps.isEmpty {
                 planAttack(layout: layout)
                 progress = 0
@@ -468,7 +482,7 @@ final class ChallengeGame {
                     let frame = layout.iconFrame(slot: icon.slot)
                     return strafeDirection > 0 ? frame.maxX + 16 >= feet.x : frame.minX - 16 <= feet.x
                 }
-                if arrived {
+                if arrived || !anyAhead {
                     steps.removeFirst()
                     progress = 0
                     logger.info("strafe done")
@@ -609,8 +623,10 @@ final class ChallengeGame {
 
     /// 槍：跑到 dock 比較近的一端，預告之後邊跑邊開槍到另一端
     private func planStrafe(layout: DeskLayout) {
-        let left: CGFloat = 34
-        let right = layout.size.width - 34
+        // 只掃過還有 icon 的那幾行
+        let frames = icons.filter(\.isAlive).map { layout.iconFrame(slot: $0.slot) }
+        let left = max(34, (frames.map(\.minX).min() ?? 34) - 16)
+        let right = min(layout.size.width - 34, (frames.map(\.maxX).max() ?? layout.size.width - 34) + 16)
         let startX = abs(feet.x - left) <= abs(feet.x - right) ? left : right
         let endX = startX == left ? right : left
         strafeDirection = endX > startX ? 1 : -1
@@ -676,6 +692,7 @@ final class ChallengeGame {
             let frame = layout.iconFrame(slot: icon.slot)
             return muzzle.x >= frame.minX - 4 && muzzle.x <= frame.maxX + 4
         }
+        guard hasTarget else { return }
         bullets.append(Bullet(position: muzzle, velocity: CGVector(dx: 0, dy: -bulletSpeed), attack: attackCount))
         muzzleFlash = 0.06
     }
