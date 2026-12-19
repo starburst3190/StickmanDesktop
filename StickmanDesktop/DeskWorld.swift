@@ -9,6 +9,14 @@ struct FadingStroke: Identifiable {
     let start: Date
 }
 
+/// 炸彈爆炸的圓圈，在原地擴大後消失
+struct Blast: Identifiable {
+    static let duration: TimeInterval = 0.4
+    let id = UUID()
+    let center: CGPoint
+    let start: Date
+}
+
 /// 桌面上會動的東西：火柴人、畫出來的物件、正在畫的筆畫。
 /// 手勢把手指位置送進來，每一格呼叫一次 update。
 ///
@@ -21,6 +29,9 @@ struct FadingStroke: Identifiable {
 /// 物件移動得夠快時碰到火柴人，會把它打退。
 ///
 /// 對抗模式下火柴人改由 ChallengeGame 控制，畫出來的筆畫變成擋板。
+///
+/// 時間暫停（只在對抗模式）：物件、子彈、火柴人和計時都停住，玩家有幾秒可以畫好幾筆。
+/// 結束時其中兩筆配得成進階武器就變成一個物件，其他筆畫照平常的規則各自變成東西。
 @Observable
 final class DeskWorld {
     enum Mode { case sandbox, challenge }
@@ -40,6 +51,18 @@ final class DeskWorld {
     private(set) var ringOpacity: CGFloat = 0
     /// 最近一次 update 的時間，畫面用它計算淡出進度
     private(set) var now: Date = .now
+    private(set) var blasts: [Blast] = []
+
+    /// 時間暫停還剩幾秒（無條件進位）；nil 表示沒有在暫停
+    private(set) var pauseSecondsLeft: Int?
+    /// 暫停時已經畫好的筆畫
+    private(set) var pauseStrokes: [[CGPoint]] = []
+    /// 暫停時還能畫多少，0...1。和平常的墨水分開算。
+    private(set) var pauseInk: CGFloat = 1
+    /// 目前畫好的筆畫會變成哪一種進階武器
+    private(set) var pausePreview: DeskItem.Special?
+
+    var isPaused: Bool { pauseSecondsLeft != nil }
 
     /// 桌面上最多保留幾個物件，超過時移除最舊的
     private let maxItems = 5
@@ -64,6 +87,8 @@ final class DeskWorld {
         var position: CGPoint
         var velocity: CGVector
         var age: CGFloat = 0
+        /// 機槍的子彈：打中暈眩中的火柴人會延長暈眩
+        var suppresses = false
     }
 
     /// 這次按下去是在做什麼
@@ -85,6 +110,10 @@ final class DeskWorld {
     private let aimRate: CGFloat = 7
     /// 手指離筆跡多近算抓到
     private let grabRadius: CGFloat = 24
+    /// 一次時間暫停總共可以畫多長（點）
+    private let pauseInkCapacity: CGFloat = 500
+    /// 炸彈放手時要多快才算丟出去
+    private let armSpeed: CGFloat = 150
 
     private var activity: Activity = .wander
     private var fingerDown = false
@@ -98,6 +127,11 @@ final class DeskWorld {
     /// 墨水用完，這一筆不能再延長
     private var strokeCutOff = false
     private var touch: Touch = .none
+    @ObservationIgnored private var pauseRemaining: CGFloat = 0
+    /// pauseStrokes 每一筆的種類
+    @ObservationIgnored private var pauseKinds: [StrokeKind] = []
+    /// 上一次時間暫停結束的時間
+    @ObservationIgnored private var pauseEndedAt: Date = .distantPast
     /// 抓著的物件最近 0.12 秒的位置，放手時用來算丟出去的速度
     private var heldTrail: [(time: Date, position: CGPoint)] = []
     /// 每個物件上一格的取樣點，用來算這一格掃過的範圍
@@ -117,9 +151,10 @@ final class DeskWorld {
             fingerDown = true
             liveStroke = []
             liveStrokeLength = 0
-            let onPageDots = layout?.pageDotsFrame.contains(point) ?? false
+            let onButton = layout.map { isOnButton(point, layout: $0) } ?? false
             let isOver = mode == .challenge && game.phase == .over
-            if !onPageDots, !isOver, let index = grabbableItem(at: point) {
+            // 時間暫停時只能畫，不能抓
+            if !onButton, !isOver, !isPaused, let index = grabbableItem(at: point) {
                 beginGrab(index, at: point)
                 return
             }
@@ -130,7 +165,14 @@ final class DeskWorld {
         if let last = liveStroke.last {
             let distance = hypot(point.x - last.x, point.y - last.y)
             guard distance >= 2, !strokeCutOff else { return }
-            if mode == .challenge, !game.spendInk(forDistance: distance) {
+            if isPaused {
+                let cost = distance / pauseInkCapacity
+                guard pauseInk >= cost else {
+                    strokeCutOff = true
+                    return
+                }
+                pauseInk -= cost
+            } else if mode == .challenge, !game.spendInk(forDistance: distance) {
                 strokeCutOff = true
                 return
             }
@@ -168,6 +210,23 @@ final class DeskWorld {
             if let layout, let start = points.first, layout.pageDotsFrame.contains(start) {
                 // 點了模式切換按鈕
                 setMode(mode == .sandbox ? .challenge : .sandbox, layout: layout)
+            } else if let layout, let start = points.first, mode == .challenge,
+                      layout.pauseButtonFrame.contains(start) {
+                // 時間暫停按鈕：暫停中是「完成」
+                if isPaused {
+                    finishPause()
+                } else if now.timeIntervalSince(pauseEndedAt) > 1 {
+                    // 倒數剛結束時才按到「完成」，不要當成再按一次暫停
+                    beginPause()
+                }
+            } else if isPaused {
+                if let layout, let start = points.first, layout.redrawButtonFrame.contains(start) {
+                    // 重畫：清掉暫停時畫的筆畫，墨水補滿
+                    pauseStrokes = []
+                    pauseKinds = []
+                    pauseInk = 1
+                    pausePreview = nil
+                }
             } else if mode == .challenge {
                 // 結束畫面：點一下再來一次
                 if game.phase == .over, game.overTime > 0.8, let layout {
@@ -179,6 +238,11 @@ final class DeskWorld {
                 // 只是點一下或按著不動：多看一會兒
                 watchFingerUntil = Date.now.addingTimeInterval(1.5)
             }
+            return
+        }
+        if isPaused {
+            // 先留著，暫停結束時一起變成物件
+            addPauseStroke(points)
             return
         }
         if mode == .challenge {
@@ -207,6 +271,77 @@ final class DeskWorld {
         touch = .none
     }
 
+    /// point 是不是在模式切換、時間暫停或重畫按鈕上。按在按鈕上不會抓起旁邊的東西。
+    private func isOnButton(_ point: CGPoint, layout: DeskLayout) -> Bool {
+        if layout.pageDotsFrame.contains(point) { return true }
+        guard mode == .challenge else { return false }
+        return layout.pauseButtonFrame.contains(point) || (isPaused && layout.redrawButtonFrame.contains(point))
+    }
+
+    // MARK: 時間暫停
+
+    private func beginPause() {
+        guard mode == .challenge, !isPaused, game.usePauseCharge() else { return }
+        pauseRemaining = ChallengeGame.pauseDuration
+        pauseSecondsLeft = Int(pauseRemaining.rounded(.up))
+        pauseStrokes = []
+        pauseKinds = []
+        pauseInk = 1
+        pausePreview = nil
+        // 暫停前的位置紀錄隔了一段時間，不能拿來算速度
+        heldTrail = []
+        sampleTrail = [:]
+    }
+
+    private func addPauseStroke(_ points: [CGPoint]) {
+        pauseStrokes.append(points)
+        pauseKinds.append(StrokeClassifier.classify(points))
+        pausePreview = ComplexRecogniser.recognise(pauseStrokes, kinds: pauseKinds)?.kind
+    }
+
+    /// 暫停結束：把畫好的筆畫變成物件
+    private func finishPause() {
+        guard isPaused else { return }
+        if fingerDown, case .drawing = touch {
+            // 還在畫的那一筆也算進去；這次按壓剩下的部分不再有作用
+            if liveStrokeLength >= StrokeClassifier.minimumLength { addPauseStroke(liveStroke) }
+            liveStroke = []
+            liveStrokeLength = 0
+            touch = .spent
+        }
+        pauseSecondsLeft = nil
+        pauseRemaining = 0
+        pauseEndedAt = now
+
+        var used: Set<Int> = []
+        if let weapon = ComplexRecogniser.recognise(pauseStrokes, kinds: pauseKinds),
+           let item = DeskItem(complex: weapon) {
+            items.append(item)
+            used = Set(weapon.used)
+            logger.info("pause made \(weapon.kind.rawValue, privacy: .public)")
+        }
+        // 沒有配成進階武器的筆畫，照平常的規則各自變成東西
+        for (index, points) in pauseStrokes.enumerated() where !used.contains(index) {
+            if let item = game.makeItem(points: points, kind: pauseKinds[index]) {
+                items.append(item)
+            } else {
+                fadingStrokes.append(FadingStroke(points: points, start: now))
+            }
+        }
+        logger.info("pause done strokes=\(self.pauseStrokes.count) special=\(!used.isEmpty)")
+        pauseStrokes = []
+        pauseKinds = []
+        pausePreview = nil
+    }
+
+    private func cancelPause() {
+        pauseSecondsLeft = nil
+        pauseRemaining = 0
+        pauseStrokes = []
+        pauseKinds = []
+        pausePreview = nil
+    }
+
     // MARK: 抓和丟
 
     /// point 附近可以抓的物件。火柴人拿著的、正困住火柴人的方框不能抓。
@@ -215,7 +350,7 @@ final class DeskWorld {
         for index in items.indices {
             let item = items[index]
             guard item.holder == .none, item.id != game.trapBoxID else { continue }
-            var distance = item.worldPoints
+            var distance = item.worldStrokes.flatMap(\.points)
                 .map { hypot($0.x - point.x, $0.y - point.y) }
                 .min() ?? .infinity
             // 圓和方框點在裡面也算
@@ -260,9 +395,11 @@ final class DeskWorld {
         if case .sword = item.shape, reach > 6 {
             // 劍：抓的那一點固定在手指上，劍的中心照慣性和重力移動，再拉回固定的距離。
             // 手指甩動時劍身會跟著甩出去。
+            // 錘比較重：慣性保留得多，甩出去之後比較慢才跟回來
+            let inertia: CGFloat = item.special == .hammer ? 0.96 : 0.9
             var centre = item.position
-            centre.x += item.velocity.dx * dt * 0.9
-            centre.y += item.velocity.dy * dt * 0.9 + 500 * dt * dt
+            centre.x += item.velocity.dx * dt * inertia
+            centre.y += item.velocity.dy * dt * inertia + 500 * dt * dt
             let dx = centre.x - fingerPoint.x
             let dy = centre.y - fingerPoint.y
             let length = max(hypot(dx, dy), 0.001)
@@ -313,6 +450,9 @@ final class DeskWorld {
             items[index].velocity = velocity
             items[index].isResting = false
             items[index].isThreat = items[index].isWeapon
+            if items[index].special == .bomb, hypot(velocity.dx, velocity.dy) >= armSpeed {
+                items[index].isArmed = true
+            }
         } else {
             // 盾和筆跡放手後留在原地
             items[index].velocity = .zero
@@ -352,12 +492,13 @@ final class DeskWorld {
         guard abs(error) < 0.12 else { return }
 
         shots.append(Shot(position: items[index].muzzle,
-                          velocity: CGVector(dx: cos(rotation) * shotSpeed, dy: sin(rotation) * shotSpeed)))
-        items[index].cooldown = DeskItem.gunInterval
+                          velocity: CGVector(dx: cos(rotation) * shotSpeed, dy: sin(rotation) * shotSpeed),
+                          suppresses: items[index].special == .machineGun))
+        items[index].cooldown = items[index].fireInterval
         items[index].ammo -= 1
         logger.info("fire left=\(self.items[index].ammo)")
         if items[index].ammo <= 0 {
-            fadingStrokes.append(FadingStroke(points: items[index].worldPoints, start: now))
+            fade(items[index])
             items.remove(at: index)
             touch = .spent
         }
@@ -377,6 +518,8 @@ final class DeskWorld {
                 if strike(direction: shot.velocity.dx >= 0 ? 1 : -1, layout: layout) {
                     hitCount += 1
                     logger.info("shot hit")
+                } else if shot.suppresses, mode == .challenge {
+                    game.suppress(0.3)
                 }
                 continue
             }
@@ -387,6 +530,41 @@ final class DeskWorld {
     }
 
     private let bodyRadius: CGFloat = 11
+
+    /// 物件消失時，每一筆都在原地淡出
+    private func fade(_ item: DeskItem) {
+        for stroke in item.worldStrokes {
+            fadingStrokes.append(FadingStroke(points: stroke.points, start: now))
+        }
+    }
+
+    // MARK: 炸彈
+
+    /// 丟出去的炸彈碰到地面或火柴人就爆
+    private func stepBombs(layout: DeskLayout) {
+        let body = bodySegment(layout: layout)
+        for index in items.indices.reversed() {
+            let item = items[index]
+            guard item.special == .bomb, item.isArmed, item.holder == .none,
+                  case .ball(let radius) = item.shape else { continue }
+            let onGround = item.isResting || item.position.y >= layout.groundY - radius - 0.5
+            let touching = segmentDistance(item.position, item.position, body.low, body.high) <= radius + bodyRadius
+            guard onGround || touching else { continue }
+
+            blasts.append(Blast(center: item.position, start: now))
+            fade(item)
+            items.remove(at: index)
+            let target = CGPoint(x: stickman.x, y: (body.low.y + body.high.y) / 2)
+            let distance = hypot(target.x - item.position.x, target.y - item.position.y)
+            var knocked = false
+            if distance <= DeskItem.blastRadius {
+                knocked = strike(direction: stickman.x >= item.position.x ? 1 : -1, layout: layout,
+                                 stun: DeskItem.blastStun, force: true)
+                if knocked { hitCount += 1 }
+            }
+            logger.info("bomb exploded distance=\(Int(distance)) knocked=\(knocked)")
+        }
+    }
 
     /// 火柴人身體的範圍：腳上方 8 點到 60 點的線段
     private func bodySegment(layout: DeskLayout) -> (low: CGPoint, high: CGPoint) {
@@ -409,12 +587,15 @@ final class DeskWorld {
 
         for index in items.indices {
             let item = items[index]
-            guard item.isWeapon, item.holder != .stickman else { continue }
-            // 取樣最多 9 個點
-            let points = item.worldPoints
-            let stride = max(1, points.count / 8)
-            var current = points.enumerated().filter { $0.offset % stride == 0 }.map(\.element)
-            if let last = points.last { current.append(last) }
+            // 炸彈靠爆炸，不靠碰撞
+            guard item.isWeapon, item.special != .bomb, item.holder != .stickman else { continue }
+            // 取樣：主要那一筆最多 9 個點，其他筆畫各最多 5 個點
+            var current: [CGPoint] = []
+            for (number, stroke) in item.worldStrokes.enumerated() {
+                let stride = max(1, stroke.points.count / (number == 0 ? 8 : 4))
+                current += stroke.points.enumerated().filter { $0.offset % stride == 0 }.map(\.element)
+                if let last = stroke.points.last { current.append(last) }
+            }
             samples[item.id] = current
             var trail = (sampleTrail[item.id] ?? []).filter {
                 now.timeIntervalSince($0.time) <= 0.07 && $0.points.count == current.count
@@ -443,7 +624,8 @@ final class DeskWorld {
         lastSamples = samples
         sampleTrail = trails
 
-        guard let hit, strike(direction: hit.direction, layout: layout) else { return }
+        guard let hit, strike(direction: hit.direction, layout: layout,
+                              stun: items[hit.index].knockStun) else { return }
         hitCount += 1
         logger.info("hit speed=\(Int(hit.speed)) \(String(describing: self.items[hit.index].shape), privacy: .public)")
 
@@ -457,17 +639,18 @@ final class DeskWorld {
             items[hit.index].hitPoints -= 1
             if items[hit.index].hitPoints <= 0 {
                 if items[hit.index].isHeldByFinger { touch = .spent }
-                fadingStrokes.append(FadingStroke(points: items[hit.index].worldPoints, start: now))
+                fade(items[hit.index])
                 items.remove(at: hit.index)
             }
         }
     }
 
     /// 火柴人被打中的反應。回傳 false 表示這一下沒有效果（它正在倒地或剛被打過）。
-    private func strike(direction: CGFloat, layout: DeskLayout) -> Bool {
+    /// stun 和 force 只在對抗模式有作用，意思和 ChallengeGame.knock 一樣。
+    private func strike(direction: CGFloat, layout: DeskLayout, stun: CGFloat = 1.0, force: Bool = false) -> Bool {
         switch mode {
         case .challenge:
-            return game.knock(direction: direction, groundY: layout.groundY)
+            return game.knock(direction: direction, groundY: layout.groundY, stun: stun, force: force)
         case .sandbox:
             if case .flinch = activity { return false }
             // 手上的劍掉下來，被往後推一小步
@@ -507,7 +690,9 @@ final class DeskWorld {
         mode = newMode
         items = []
         shots = []
+        blasts = []
         fadingStrokes = []
+        cancelPause()
         stickman.isHoldingSword = false
         stickman.setAction(.none)
         activity = .wander
@@ -560,6 +745,20 @@ final class DeskWorld {
         }
 
         fadingStrokes.removeAll { now.timeIntervalSince($0.start) > FadingStroke.duration }
+        blasts.removeAll { now.timeIntervalSince($0.start) > Blast.duration }
+
+        if isPaused {
+            // 時間暫停：物件、子彈、火柴人和對抗的計時都不前進，只有倒數照真實時間走
+            pauseRemaining -= dt
+            if pauseRemaining <= 0 {
+                finishPause()
+            } else {
+                let seconds = Int(pauseRemaining.rounded(.up))
+                if seconds != pauseSecondsLeft { pauseSecondsLeft = seconds }
+            }
+            ringOpacity = 0
+            return
+        }
 
         moveHeldItem(dt: dt, now: now)
         fireHeldGun(dt: dt)
@@ -574,6 +773,7 @@ final class DeskWorld {
             }
         }
         checkHits(dt: dt, layout: layout)
+        stepBombs(layout: layout)
         stepShots(dt: dt, layout: layout)
 
         if mode == .challenge {

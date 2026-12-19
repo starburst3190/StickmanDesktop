@@ -60,6 +60,37 @@ struct DeskItem: Identifiable {
     /// 剛被撞到時為 1，之後逐漸回到 0，畫面用它讓擋板閃一下
     var flash: CGFloat = 0
 
+    /// 時間暫停時用兩筆畫出來的進階武器。形狀沿用劍、槍、球，效果比較強。
+    enum Special: String, CaseIterable {
+        case greatsword, hammer, machineGun, bomb
+
+        var name: String {
+            switch self {
+            case .greatsword: return "大劍"
+            case .hammer: return "錘"
+            case .machineGun: return "機槍"
+            case .bomb: return "炸彈"
+            }
+        }
+    }
+
+    /// 主要那一筆以外的筆畫
+    struct ExtraStroke {
+        var points: [CGPoint]
+        var isClosed: Bool
+    }
+
+    private(set) var special: Special?
+    /// 主要那一筆以外的筆畫，在物件座標系。只有進階武器有。
+    private(set) var extraStrokes: [ExtraStroke] = []
+    /// 兩發之間的間隔（秒）
+    private(set) var fireInterval: CGFloat = DeskItem.gunInterval
+    /// 炸彈被玩家丟出去之後為 true，之後碰到地面或火柴人就爆
+    var isArmed = false
+    /// 劍類的進階武器平放時，中心離地面多高、離左右邊緣多遠（把護手和錘頭算進去）
+    private var restHeight: CGFloat?
+    private var restWidth: CGFloat?
+
     /// - Parameter forChallenge: true 時長線變成擋板、其他物件有耐久度（對抗模式）；
     ///   false 時長線只留筆跡、物件不會壞（沙盒）
     init?(points: [CGPoint], kind: StrokeKind, forChallenge: Bool = false) {
@@ -146,6 +177,53 @@ struct DeskItem: Identifiable {
         if maxHitPoints > hitPoints { hitPoints = maxHitPoints }
     }
 
+    /// 把辨識出來的兩筆變成進階武器
+    init?(complex: ComplexWeapon) {
+        self.init(points: complex.primary, kind: complex.primaryKind, forChallenge: true)
+        special = complex.kind
+        let origin = position
+        let angle = rotation
+        extraStrokes = complex.extras.map { stroke in
+            ExtraStroke(points: stroke.points.map {
+                Self.rotate(CGPoint(x: $0.x - origin.x, y: $0.y - origin.y), by: -angle)
+            }, isClosed: stroke.isClosed)
+        }
+        let reach = extraStrokes.flatMap(\.points).map { abs($0.y) }.max() ?? 0
+        let span = (localPoints + extraStrokes.flatMap(\.points)).map { abs($0.x) }.max() ?? 0
+        switch complex.kind {
+        case .greatsword:
+            maxHitPoints = 5
+            restHeight = max(2.5, reach)
+            restWidth = span
+        case .hammer:
+            maxHitPoints = 4
+            restHeight = max(2.5, reach)
+            restWidth = span
+        case .machineGun:
+            ammo = 20
+            fireInterval = 0.2
+        case .bomb:
+            // 炸彈只靠爆炸，本身碰到火柴人不算打中
+            maxHitPoints = 0
+            isThreat = false
+            isDone = true
+        }
+        hitPoints = maxHitPoints
+    }
+
+    /// 打中火柴人之後它在地上暈幾秒
+    var knockStun: CGFloat {
+        switch special {
+        case .greatsword: return 1.6
+        case .hammer: return 2.5
+        case .machineGun, .bomb, nil: return 1.0
+        }
+    }
+
+    /// 炸彈爆炸的範圍和暈眩秒數
+    static let blastRadius: CGFloat = 110
+    static let blastStun: CGFloat = 4
+
     /// 火柴人原本的武器掉在地上時變成的物件。point 是它手的位置。
     static func stickmanWeapon(gun: Bool, at point: CGPoint) -> DeskItem? {
         // 劍：握柄、護手、劍身連成一筆。槍：槍管 30 點、握把 20 點的 L 形。
@@ -178,6 +256,9 @@ struct DeskItem: Identifiable {
     mutating func keepGripDown() -> Bool {
         guard case .gun = shape, gripSide * cos(rotation) < -0.25 else { return false }
         localPoints = localPoints.map { CGPoint(x: $0.x, y: -$0.y) }
+        for index in extraStrokes.indices {
+            extraStrokes[index].points = extraStrokes[index].points.map { CGPoint(x: $0.x, y: -$0.y) }
+        }
         muzzleLocal.y = -muzzleLocal.y
         gripSide = -gripSide
         return true
@@ -202,9 +283,16 @@ struct DeskItem: Identifiable {
         }
     }
 
-    /// 筆跡在螢幕上的座標
-    var worldPoints: [CGPoint] {
-        localPoints.map {
+    /// 主要那一筆在螢幕上的座標
+    var worldPoints: [CGPoint] { toWorld(localPoints) }
+
+    /// 所有筆畫在螢幕上的座標，第一筆是主要的那一筆
+    var worldStrokes: [(points: [CGPoint], isClosed: Bool)] {
+        [(worldPoints, isClosed)] + extraStrokes.map { (toWorld($0.points), $0.isClosed) }
+    }
+
+    private func toWorld(_ points: [CGPoint]) -> [CGPoint] {
+        points.map {
             let rotated = Self.rotate($0, by: rotation)
             return CGPoint(x: rotated.x + position.x, y: rotated.y + position.y)
         }
@@ -221,7 +309,7 @@ struct DeskItem: Identifiable {
     /// 物件中心到左右邊緣的距離（停在地上時）
     var halfWidth: CGFloat {
         switch shape {
-        case .sword(let length): return length / 2
+        case .sword(let length): return restWidth ?? length / 2
         case .ball(let radius): return radius
         case .box(let width, _), .gun(let width, _): return width / 2
         case .ink, .barrier: return 0
@@ -231,7 +319,7 @@ struct DeskItem: Identifiable {
     /// 物件中心到底部的距離（停在地上時）
     var halfHeight: CGFloat {
         switch shape {
-        case .sword: return 2.5
+        case .sword: return restHeight ?? 2.5
         case .ball(let radius): return radius
         case .box(_, let height), .gun(_, let height): return height / 2
         case .ink, .barrier: return 0

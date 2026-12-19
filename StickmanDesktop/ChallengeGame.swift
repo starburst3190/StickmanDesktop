@@ -93,6 +93,8 @@ final class ChallengeGame {
     private(set) var muzzleFlash: CGFloat = 0
     /// 這是這一場的第幾次進攻
     private(set) var attackCount = 0
+    /// 還能用幾次時間暫停。開局 1 次，之後每撐過 chargeInterval 秒多 1 次。
+    private(set) var pauseCharges = 1
 
     // 進攻的預告。畫面只在教學時（isTutorialAttack）畫出來。
     /// 拿劍時要砍的 icon
@@ -143,6 +145,10 @@ final class ChallengeGame {
     private let kickDamage = 2
     /// 玩家的武器在地上放多久之後，拿著原本武器的火柴人才會考慮去換
     private let swapDelay: CGFloat = 1.5
+    /// 每撐過幾秒多一次時間暫停
+    private let chargeInterval: CGFloat = 120
+    /// 一次時間暫停的長度（秒，真實時間）
+    static let pauseDuration: CGFloat = 10
     /// 每次被擋增加的怒氣，以及怒氣每秒消退的量
     private let rageFromBlock: CGFloat = 0.06
     private let rageDecay: CGFloat = 0.03
@@ -206,6 +212,10 @@ final class ChallengeGame {
     private var condition: Condition = .moving
     private var clock: CGFloat = 0
     private var knockCooldown: CGFloat = 0
+    /// 被打下來落地之後要暈幾秒
+    private var stunOnLanding: CGFloat = 0.8
+    /// 已經因為存活時間拿到幾次時間暫停
+    private var chargesEarned = 0
     /// 被打中後武器要掉下來。值是武器飛出去的方向。
     private var pendingDrop: CGFloat?
     /// 撿來的武器是哪一種
@@ -269,6 +279,9 @@ final class ChallengeGame {
         attackCount = 0
         weaponStreak = 0
         knockCooldown = 0
+        stunOnLanding = 0.8
+        pauseCharges = 1
+        chargesEarned = 0
         hintAttacks = [:]
         weapon = .sword
         armament = .own
@@ -358,23 +371,56 @@ final class ChallengeGame {
         return nil
     }
 
+    /// 用掉一次時間暫停。沒有次數或不在對局中時回傳 false。
+    func usePauseCharge() -> Bool {
+        guard phase == .playing, pauseCharges > 0 else { return false }
+        pauseCharges -= 1
+        logger.info("pause used left=\(self.pauseCharges)")
+        return true
+    }
+
     /// 被玩家的武器打中：打斷這次進攻，在地上就暈一下，在空中就掉下來。
     /// 正在掉落、暈眩、被困，或剛被打過還在免疫時間內時無效，回傳 false。
-    func knock(direction: CGFloat, groundY: CGFloat) -> Bool {
-        guard phase == .playing, knockCooldown <= 0 else { return false }
+    /// - Parameters:
+    ///   - stun: 在地上暈幾秒。進階武器比較久。
+    ///   - force: true 時不管免疫時間，暈眩或掉落中也有效（炸彈）。被方框困住時仍然無效。
+    func knock(direction: CGFloat, groundY: CGFloat, stun: CGFloat = 1.0, force: Bool = false) -> Bool {
+        guard phase == .playing, force || knockCooldown <= 0 else { return false }
         switch condition {
-        case .moving, .hitting: break
-        case .falling, .stunned, .trapped: return false
+        case .moving, .hitting:
+            break
+        case .stunned(let remaining):
+            guard force else { return false }
+            condition = .stunned(remaining: max(remaining, stun))
+            logger.info("knocked while stunned")
+            return true
+        case .falling:
+            guard force else { return false }
+            stunOnLanding = max(stunOnLanding, stun)
+            logger.info("knocked while falling")
+            return true
+        case .trapped:
+            return false
         }
         rage = min(1, rage + rageFromBlock)
         interrupt()
-        condition = feet.y >= groundY - 1 ? .stunned(remaining: 1.0)
-                                          : .falling(velocity: CGVector(dx: direction * 90, dy: -60))
+        if feet.y >= groundY - 1 {
+            condition = .stunned(remaining: stun)
+        } else {
+            condition = .falling(velocity: CGVector(dx: direction * 90, dy: -60))
+            stunOnLanding = max(0.8, stun - 0.2)
+        }
         knockCooldown = knockImmunity + immunityGrowth * min(elapsed, rampTime) / rampTime
             + max(0, elapsed - rampTime) / immunityCreep
         pendingDrop = direction
         logger.info("knocked")
         return true
+    }
+
+    /// 機槍的子彈打中暈眩中的火柴人：暈眩延長一點，最多延長到 1.5 秒
+    func suppress(_ seconds: CGFloat) {
+        guard phase == .playing, case .stunned(let remaining) = condition else { return }
+        condition = .stunned(remaining: max(remaining, min(remaining + seconds, 1.5)))
     }
 
     private var bodyCenter: CGPoint { CGPoint(x: feet.x, y: feet.y - 32) }
@@ -400,6 +446,13 @@ final class ChallengeGame {
             intensity = min(1, rage + min(0.7, 0.7 * elapsed / rampTime))
             // 2 分鐘之後每多一分鐘再快 10%，所以再好的玩家最後也會輸
             let speed = 1 + (maxSpeedBoost - 1) * intensity + max(0, elapsed - rampTime) / 600
+
+            let earned = Int(elapsed / chargeInterval)
+            if earned > chargesEarned {
+                pauseCharges += earned - chargesEarned
+                chargesEarned = earned
+                logger.info("pause earned total=\(self.pauseCharges)")
+            }
 
             knockCooldown = max(0, knockCooldown - dt)
             tidy(&items, dt: dt)
@@ -452,7 +505,8 @@ final class ChallengeGame {
             feet.y += velocity.dy * dt
             if feet.y >= ground {
                 feet.y = ground
-                condition = .stunned(remaining: 0.8)
+                condition = .stunned(remaining: stunOnLanding)
+                stunOnLanding = 0.8
                 logger.info("land")
             } else {
                 condition = .falling(velocity: velocity)
@@ -742,16 +796,17 @@ final class ChallengeGame {
         kicksWhileUnarmed = 0
     }
 
-    /// 撿來的武器用過一次：劍少一點耐久度，槍直接用完。用完就消失，火柴人變成空手。
+    /// 撿來的武器用過一次：劍少一半的耐久度（所以最多砍兩下），槍直接用完。
+    /// 用完就消失，火柴人變成空手。
     private func wearHeldItem(_ items: inout [DeskItem]) {
         guard case .item(let id) = armament,
               let index = items.firstIndex(where: { $0.id == id }) else { return }
         if case .sword = items[index].shape {
             guard items[index].maxHitPoints > 0 else { return }
-            items[index].hitPoints -= 1
+            items[index].hitPoints -= (items[index].maxHitPoints + 1) / 2
             guard items[index].hitPoints <= 0 else { return }
         }
-        brokenStrokes.append(items[index].worldPoints)
+        brokenStrokes.append(contentsOf: items[index].worldStrokes.map(\.points))
         items.remove(at: index)
         disarm()
         logger.info("held weapon used up")
@@ -1085,7 +1140,7 @@ final class ChallengeGame {
     }
 
     /// 更新擋板的閃爍和物件停在地上的時間；物件太多時移除最舊的
-    /// （玩家或火柴人拿著的、困住火柴人的方框除外）
+    /// （玩家或火柴人拿著的、困住火柴人的方框、進階武器除外）
     private func tidy(_ items: inout [DeskItem], dt: CGFloat) {
         for index in items.indices {
             items[index].flash = max(0, items[index].flash - 4 * dt)
@@ -1093,7 +1148,9 @@ final class ChallengeGame {
             items[index].restingTime = onGround ? items[index].restingTime + dt : 0
         }
         while items.count > 12 {
-            guard let index = items.firstIndex(where: { $0.holder == .none && $0.id != trapBoxID }) else { break }
+            guard let index = items.firstIndex(where: {
+                $0.holder == .none && $0.id != trapBoxID && $0.special == nil
+            }) else { break }
             brokenStrokes.append(items[index].worldPoints)
             items.remove(at: index)
         }

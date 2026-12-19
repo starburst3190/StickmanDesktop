@@ -44,6 +44,16 @@ struct DeskLayout {
         CGRect(x: size.width / 2 - 48, y: dockFrame.minY - 112, width: 96, height: 30)
     }
 
+    /// 時間暫停按鈕，在模式切換按鈕右邊。暫停中是「完成」。
+    var pauseButtonFrame: CGRect {
+        CGRect(x: pageDotsFrame.maxX + 10, y: pageDotsFrame.minY, width: 84, height: 30)
+    }
+
+    /// 暫停中的「重畫」按鈕，在模式切換按鈕左邊
+    var redrawButtonFrame: CGRect {
+        CGRect(x: pageDotsFrame.minX - 94, y: pageDotsFrame.minY, width: 84, height: 30)
+    }
+
     // MARK: 火柴人
 
     /// 火柴人腳踩的高度：dock 上緣

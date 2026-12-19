@@ -28,6 +28,8 @@ struct WallpaperView: View {
 struct StatusBarView: View {
     let layout: DeskLayout
     let game: ChallengeGame
+    /// 時間暫停中還能畫多少；不在暫停時是 nil
+    var pauseInk: CGFloat? = nil
 
     var body: some View {
         let isPlaying = game.phase != .idle
@@ -47,7 +49,7 @@ struct StatusBarView: View {
             .foregroundStyle(Color.ink)
             .position(x: layout.size.width * 0.17, y: layout.statusBarMidY)
 
-            BatteryView(level: isPlaying ? game.ink : 1)
+            BatteryView(level: pauseInk ?? (isPlaying ? game.ink : 1))
                 .position(x: layout.size.width * 0.83, y: layout.statusBarMidY)
         }
     }
@@ -146,6 +148,118 @@ struct PageDotsView: View {
         .background(Color.white.opacity(0.6), in: Capsule())
         .overlay { Capsule().stroke(Color.ink.opacity(0.1), lineWidth: 1) }
         .position(x: frame.midX, y: frame.midY)
+    }
+}
+
+/// 時間暫停的按鈕和暫停中的畫面。點擊由 DeskWorld 依位置判斷。
+/// - 平常：一顆「暫停 ×次數」的按鈕。
+/// - 暫停中：整個畫面蓋一層淡藍色，按鈕變成「完成」和倒數，另外有「重畫」、目前會變成什麼的說明，
+///   以及一排四種進階武器的圖示。圖示只提示有哪些武器和大概的樣子，不說明筆畫順序；
+///   目前畫好的筆畫配成哪一種，那一種就反白。
+struct PauseView: View {
+    let layout: DeskLayout
+    let world: DeskWorld
+
+    var body: some View {
+        let game = world.game
+        ZStack(alignment: .topLeading) {
+            if world.mode == .challenge, game.phase == .playing {
+                let button = layout.pauseButtonFrame
+                if let seconds = world.pauseSecondsLeft {
+                    Color(hex: 0x2F4A8A).opacity(0.1)
+                    label("完成 \(seconds)", isStrong: true)
+                        .position(x: button.midX, y: button.midY)
+                    label("重畫", isStrong: false)
+                        .position(x: layout.redrawButtonFrame.midX, y: layout.redrawButtonFrame.midY)
+                    Text(message)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color.ink)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.paper.opacity(0.9), in: Capsule())
+                        .position(x: layout.size.width / 2, y: layout.pageDotsFrame.minY - 26)
+                    HStack(spacing: 8) {
+                        ForEach(DeskItem.Special.allCases, id: \.self) { kind in
+                            WeaponChip(kind: kind, isMatched: world.pausePreview == kind)
+                        }
+                    }
+                    .position(x: layout.size.width / 2, y: layout.pageDotsFrame.minY - 74)
+                } else {
+                    label("暫停 ×\(game.pauseCharges)", isStrong: false)
+                        .opacity(game.pauseCharges > 0 ? 1 : 0.35)
+                        .position(x: button.midX, y: button.midY)
+                }
+            }
+        }
+    }
+
+    private var message: String {
+        if let kind = world.pausePreview { return "會變成：\(kind.name)" }
+        return world.pauseStrokes.isEmpty ? "時間暫停，畫一把更強的武器" : "會變成：一般的東西"
+    }
+
+    private func label(_ text: String, isStrong: Bool) -> some View {
+        let frame = layout.pauseButtonFrame
+        return Text(text)
+            .font(.system(size: 12, weight: .semibold))
+            .monospacedDigit()
+            .foregroundStyle(isStrong ? Color.paper : Color.ink.opacity(0.7))
+            .frame(width: frame.width, height: frame.height)
+            .background(isStrong ? Color.ink.opacity(0.85) : Color.white.opacity(0.6), in: Capsule())
+            .overlay { Capsule().stroke(Color.ink.opacity(0.1), lineWidth: 1) }
+    }
+}
+
+/// 一種進階武器的圖示和名稱
+struct WeaponChip: View {
+    let kind: DeskItem.Special
+    let isMatched: Bool
+
+    var body: some View {
+        let color = isMatched ? Color.paper : Color.ink.opacity(0.7)
+        VStack(spacing: 2) {
+            Canvas { context, _ in
+                context.stroke(glyph, with: .color(color),
+                               style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+            }
+            .frame(width: 28, height: 20)
+            Text(kind.name)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(color)
+        }
+        .frame(width: 62, height: 44)
+        .background(isMatched ? Color.ink.opacity(0.85) : Color.white.opacity(0.6),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.ink.opacity(0.1), lineWidth: 1)
+        }
+    }
+
+    /// 28×20 範圍內的簡圖，筆畫數和辨識用的組合一樣
+    private var glyph: Path {
+        var path = Path()
+        switch kind {
+        case .greatsword:
+            path.move(to: CGPoint(x: 2, y: 10))
+            path.addLine(to: CGPoint(x: 26, y: 10))
+            path.move(to: CGPoint(x: 8, y: 4))
+            path.addLine(to: CGPoint(x: 8, y: 16))
+        case .hammer:
+            path.move(to: CGPoint(x: 2, y: 10))
+            path.addLine(to: CGPoint(x: 15, y: 10))
+            path.addRect(CGRect(x: 15, y: 4, width: 10, height: 12))
+        case .machineGun:
+            path.move(to: CGPoint(x: 25, y: 5))
+            path.addLine(to: CGPoint(x: 6, y: 5))
+            path.addLine(to: CGPoint(x: 6, y: 16))
+            path.move(to: CGPoint(x: 15, y: 7))
+            path.addLine(to: CGPoint(x: 14, y: 14))
+        case .bomb:
+            path.addEllipse(in: CGRect(x: 8, y: 7, width: 12, height: 12))
+            path.move(to: CGPoint(x: 14, y: 7))
+            path.addLine(to: CGPoint(x: 17, y: 2))
+        }
+        return path
     }
 }
 

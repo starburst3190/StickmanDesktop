@@ -18,7 +18,9 @@ struct WorldView: View {
                 drawItems(in: &context, held: true)
                 if world.mode == .challenge { drawBattle(in: &context) }
                 drawShots(in: &context)
+                drawBlasts(in: &context)
                 drawFingerRing(in: &context)
+                drawPauseStrokes(in: &context)
                 drawLiveStroke(in: &context)
             }
             .onChange(of: timeline.date) { _, now in
@@ -39,8 +41,29 @@ struct WorldView: View {
         for item in world.items where (item.holder == .stickman) == held {
             // 擋板擋到子彈時閃紅色
             let color = item.flash > 0.05 ? Color.warning : Color.ink
-            context.stroke(path(through: item.worldPoints, closed: item.isClosed),
-                           with: .color(color), style: inkStyle)
+            for stroke in item.worldStrokes {
+                context.stroke(path(through: stroke.points, closed: stroke.isClosed),
+                               with: .color(color), style: inkStyle)
+            }
+        }
+    }
+
+    /// 時間暫停時已經畫好、還沒變成物件的筆畫
+    private func drawPauseStrokes(in context: inout GraphicsContext) {
+        for points in world.pauseStrokes {
+            context.stroke(path(through: points), with: .color(.ink), style: inkStyle)
+        }
+    }
+
+    /// 炸彈爆炸：一個往外擴大、逐漸變淡的圓圈
+    private func drawBlasts(in context: inout GraphicsContext) {
+        for blast in world.blasts {
+            let progress = min(max(world.now.timeIntervalSince(blast.start) / Blast.duration, 0), 1)
+            let radius = DeskItem.blastRadius * (0.25 + 0.75 * progress)
+            let circle = Path(ellipseIn: CGRect(x: blast.center.x - radius, y: blast.center.y - radius,
+                                                width: radius * 2, height: radius * 2))
+            context.fill(circle, with: .color(Color(hex: 0xF0A030).opacity(0.25 * (1 - progress))))
+            context.stroke(circle, with: .color(Color.ink.opacity(0.7 * (1 - progress))), lineWidth: 3)
         }
     }
 
