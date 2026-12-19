@@ -627,7 +627,7 @@ final class ChallengeGame {
 
     /// 從 dock 開始下一個行動。
     /// - 拿著原本的武器：隨機選劍或槍進攻。地上有放了一陣子的武器時，有一半機率丟掉手上的去換。
-    /// - 拿著撿來的武器：用它進攻。
+    /// - 拿著撿來的武器：用它進攻，不預告。
     /// - 空手：先去撿地上最近的武器；沒得撿或沒撿到就上去踢一次 icon；踢完還是空手才拿回原本的武器。
     private func planAttack(layout: DeskLayout, items: inout [DeskItem]) {
         guard icons.contains(where: \.isAlive) else {
@@ -789,6 +789,13 @@ final class ChallengeGame {
         hintAttacks[weapon] == attackCount ? firstWindUpTime : windUpTime
     }
 
+    /// 進攻前的預告。拿著玩家畫的武器時不預告，直接進攻，
+    /// 所以把武器留在地上讓它撿走，對玩家是風險。
+    private var windUpSteps: [Step] {
+        if case .item = armament { return [] }
+        return [.windUp(duration: currentWindUp)]
+    }
+
     /// 劍：從最低一排隨機選一個 icon，蹬牆上去砍爆它再落回 dock。
     /// kick 為 true 時是空手，路線一樣，最後改成用腳踢。
     private func planSword(layout: DeskLayout, kick: Bool) {
@@ -818,7 +825,7 @@ final class ChallengeGame {
         }
         heights.append(topY)
 
-        var route: [Step] = [.windUp(duration: currentWindUp), .run(toX: runX)]
+        var route: [Step] = windUpSteps + [.run(toX: runX)]
         var position = CGPoint(x: runX, y: ground)
         for (index, height) in heights.enumerated() {
             let contact = CGPoint(x: wallX, y: height)
@@ -856,7 +863,7 @@ final class ChallengeGame {
         let endX = startX == left ? right : left
         strafeDirection = endX > startX ? 1 : -1
         distanceSinceShot = 0
-        steps = [.run(toX: startX), .windUp(duration: currentWindUp), .strafe(toX: endX)]
+        steps = [.run(toX: startX)] + windUpSteps + [.strafe(toX: endX)]
         logger.info("attack \(self.attackCount) weapon=gun from=\(Int(startX)) to=\(Int(endX))")
     }
 
