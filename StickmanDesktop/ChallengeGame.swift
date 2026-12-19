@@ -12,12 +12,57 @@ struct IconState: Identifiable {
     var hits = 0
     /// 彈孔的位置，以 icon 左上角為原點、邊長為 1
     var holes: [CGPoint] = []
+    /// 被腳踢出來的裂痕
+    var cracks: [Crack] = []
     /// 被打中後晃動的幅度，逐漸回到 0
     var shakeAmount: CGFloat = 0
     /// 這一格左右晃動的位移
     var shake: CGFloat = 0
 
     var id: Int { icon.id }
+}
+
+/// icon 被踢到之後留下的裂痕：從踢到的那一點往外裂開的幾條折線。
+/// 形狀由 seed 決定，所以每一格畫出來都一樣，不會閃動。
+struct Crack {
+    /// 踢到的位置，以 icon 左上角為原點、邊長為 1
+    var origin: CGPoint
+    var seed: UInt64
+
+    /// 裂痕的每一條折線，座標同樣以邊長為 1
+    var branches: [[CGPoint]] {
+        var state = seed | 1
+        func next() -> CGFloat {
+            // xorshift：只需要看起來不規則，而且每次結果一樣
+            state ^= state << 13
+            state ^= state >> 7
+            state ^= state << 17
+            return CGFloat(state % 10_000) / 10_000
+        }
+        // 往 icon 中心的方向裂開，左右各散開一些
+        let toward = atan2(0.5 - origin.y, 0.5 - origin.x)
+        var result: [[CGPoint]] = []
+        for index in 0..<5 {
+            var angle = toward + (CGFloat(index) - 2) * 0.55 + (next() - 0.5) * 0.3
+            var point = origin
+            var line = [point]
+            let segments = 3 + Int(next() * 3)
+            for segment in 0..<segments {
+                let length = 0.12 + next() * 0.16
+                angle += (next() - 0.5) * 0.9
+                point = CGPoint(x: point.x + cos(angle) * length, y: point.y + sin(angle) * length)
+                line.append(point)
+                // 中途分岔出一小段
+                if segment == 1, next() < 0.6 {
+                    let fork = angle + (next() < 0.5 ? 0.9 : -0.9)
+                    let reach = 0.1 + next() * 0.1
+                    result.append([point, CGPoint(x: point.x + cos(fork) * reach, y: point.y + sin(fork) * reach)])
+                }
+            }
+            result.append(line)
+        }
+        return result
+    }
 }
 
 struct Bullet {
@@ -1319,6 +1364,22 @@ final class ChallengeGame {
         guard let index = icons.firstIndex(where: { $0.slot == slot && $0.isAlive }) else { return }
         icons[index].hits += kickDamage
         icons[index].shakeAmount = 5
+        // 踢到的那一側留下裂痕，掉幾片小碎片
+        let frame = layout.iconFrame(slot: slot)
+        let fromLeft = feet.x < frame.midX
+        let origin = CGPoint(x: fromLeft ? 0.1 : 0.9, y: CGFloat.random(in: 0.4...0.7))
+        icons[index].cracks.append(Crack(origin: origin, seed: UInt64.random(in: 1...UInt64.max)))
+        let impact = CGPoint(x: frame.minX + origin.x * frame.width, y: frame.minY + origin.y * frame.height)
+        for piece in 0..<5 {
+            fragments.append(Fragment(
+                position: impact,
+                velocity: CGVector(dx: (fromLeft ? -1 : 1) * CGFloat.random(in: 30...140),
+                                   dy: CGFloat.random(in: -180...(-40))),
+                rotation: .random(in: 0...3),
+                spin: .random(in: -9...9),
+                size: .random(in: 4...8),
+                color: piece % 2 == 0 ? .white : icons[index].icon.color))
+        }
         if icons[index].hits >= iconToughness {
             burst(slot: slot, by: "kick", layout: layout)
         }

@@ -108,6 +108,17 @@ struct IconGridView: View {
                                     .position(x: hole.x * frame.width, y: hole.y * frame.height)
                             }
                         }
+                        .overlay {
+                            // 被踢出來的裂痕：深色的線，旁邊一條白色的反光
+                            ForEach(Array(state.cracks.enumerated()), id: \.offset) { _, crack in
+                                CrackShape(crack: crack)
+                                    .stroke(Color.white.opacity(0.55), style: StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round))
+                                    .offset(x: 1, y: 1)
+                                CrackShape(crack: crack)
+                                    .stroke(Color.ink.opacity(0.85), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+                            }
+                            .clipShape(RoundedRectangle(cornerRadius: frame.width * 0.225, style: .continuous))
+                        }
                         .overlay(alignment: .topTrailing) {
                             // 最佳紀錄（秒）顯示成最後一個 icon 上的紅色數字
                             if state.slot == AppIcon.grid.count - 1, game.bestScore > 0 {
@@ -123,6 +134,19 @@ struct IconGridView: View {
                 }
             }
         }
+    }
+}
+
+/// 一道裂痕的形狀
+struct CrackShape: Shape {
+    let crack: Crack
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        for branch in crack.branches {
+            path.addLines(branch.map { CGPoint(x: rect.minX + $0.x * rect.width, y: rect.minY + $0.y * rect.height) })
+        }
+        return path
     }
 }
 
