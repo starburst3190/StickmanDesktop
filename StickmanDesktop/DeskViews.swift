@@ -91,6 +91,8 @@ struct BatteryView: View {
 struct IconGridView: View {
     let layout: DeskLayout
     let game: ChallengeGame
+    /// 這一格的 icon 正展開成面板，格線上先不畫（名稱照常）
+    var hiddenSlot: Int? = nil
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -126,6 +128,7 @@ struct IconGridView: View {
                                     .offset(x: 8, y: -8)
                             }
                         }
+                        .opacity(state.slot == hiddenSlot ? 0 : 1)
                         .position(x: frame.midX + state.shake, y: frame.midY)
                     Text(state.icon.name)
                         .font(.system(size: 11.5, weight: .medium))
@@ -164,6 +167,27 @@ struct BadgeView: View {
     }
 }
 
+/// 沙盒的「清空」按鈕，有畫東西時才出現。
+/// 按第一下變成「確定清空？」，幾秒內再按一下才會清掉。點擊由 DeskWorld 依位置判斷。
+struct ClearButtonView: View {
+    let layout: DeskLayout
+    let world: DeskWorld
+
+    var body: some View {
+        if world.hasDrawings {
+            let frame = layout.clearButtonFrame
+            let armed = world.isClearArmed
+            Text(armed ? "確定清空？" : "清空")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(armed ? Color.paper : Color.ink.opacity(0.7))
+                .frame(width: frame.width, height: frame.height)
+                .background(armed ? Color.warning : Color.white.opacity(0.6), in: Capsule())
+                .overlay { Capsule().stroke(Color.ink.opacity(0.1), lineWidth: 1) }
+                .position(x: frame.midX, y: frame.midY)
+        }
+    }
+}
+
 /// 模式切換按鈕：兩個點加上目前模式的名稱。點擊由 DeskWorld 依位置判斷。
 struct PageDotsView: View {
     let layout: DeskLayout
@@ -174,7 +198,7 @@ struct PageDotsView: View {
         HStack(spacing: 7) {
             Circle().fill(Color.ink.opacity(mode == .sandbox ? 0.85 : 0.25)).frame(width: 7, height: 7)
             Circle().fill(Color.ink.opacity(mode == .challenge ? 0.85 : 0.25)).frame(width: 7, height: 7)
-            Text(mode == .sandbox ? "沙盒" : "對抗")
+            Text(mode == .sandbox ? "遊樂場" : "對抗")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Color.ink.opacity(0.7))
         }
@@ -432,5 +456,179 @@ struct DockView: View {
                     .position(x: frame.midX, y: frame.midY)
             }
         }
+    }
+}
+
+/// 點 icon 之後展開的面板。
+///
+/// icon 本身移到面板左上角當標題圖示，底色從 icon 的顏色變成紙的顏色，同時放大到畫面中間；
+/// 內容一列一列出現。收合時反過來：內容先消失，面板直接縮回 icon 的位置，不晃動。
+/// 碰任何地方關閉，由 DeskWorld 判斷。
+struct IconPanelView: View {
+    let layout: DeskLayout
+    let world: DeskWorld
+
+    var body: some View {
+        if let panel = world.panel {
+            let opening = CGFloat(min(1, max(0, world.now.timeIntervalSince(panel.opened) / DeskWorld.IconPanel.openTime)))
+            let closing = CGFloat(panel.closing.map {
+                min(1, max(0, world.now.timeIntervalSince($0) / DeskWorld.IconPanel.closeTime))
+            } ?? 0)
+            // 展開時稍微衝過頭再回來，收合時先慢後快再慢
+            let size = Self.overshoot(opening) * (1 - Self.easeInOut(closing))
+            let settled = min(1, max(0, size))
+            let state = world.game.icons.first { $0.slot == panel.slot }
+            let shake = (state?.shake ?? 0) * (1 - settled)
+
+            let from = layout.iconFrame(slot: panel.slot), to = layout.panelFrame
+            let card = Self.blend(from, to, size).offsetBy(dx: shake, dy: 0)
+            let badge = Self.blend(from, CGRect(x: to.minX + 20, y: to.minY + 18, width: 40, height: 40), size)
+                .offsetBy(dx: shake, dy: 0)
+            let icon = AppIcon.grid[panel.slot]
+            let shape = RoundedRectangle(cornerRadius: lerp(from.width * 0.225, 26, settled), style: .continuous)
+
+            ZStack(alignment: .topLeading) {
+                Color.ink.opacity(0.24 * settled)
+                    .frame(width: layout.size.width, height: layout.size.height)
+                // 底：一開始是 icon 的顏色，放大到一半之前變成紙的顏色
+                shape.fill(Color.paper)
+                    .overlay { shape.fill(icon.color.opacity(1 - smoothstep(0.05, 0.5, settled))) }
+                    .overlay { shape.stroke(Color.ink.opacity(0.12), lineWidth: 1) }
+                    .shadow(color: Color.ink.opacity(0.2 * settled), radius: 22 * settled, y: 10 * settled)
+                    .frame(width: card.width, height: card.height)
+                    .position(x: card.midX, y: card.midY)
+                StatsCardView(title: icon.name, stats: world.stats, bestScore: world.game.bestScore, now: world.now,
+                              reveal: opening, hide: closing)
+                    .frame(width: to.width, height: to.height)
+                    .position(x: to.midX, y: to.midY)
+                    // 面板還沒長到那麼大的時候，超出的內容不要露出來
+                    .mask {
+                        shape.frame(width: card.width, height: card.height)
+                            .position(x: card.midX, y: card.midY)
+                    }
+                // icon 從格線上的位置移到面板左上角
+                IconView(icon: icon, size: from.width)
+                    .overlay(alignment: .topTrailing) {
+                        if world.game.bestScore > 0 {
+                            BadgeView(text: "\(world.game.bestScore)")
+                                .offset(x: 8, y: -8)
+                                .opacity(1 - smoothstep(0, 0.3, settled))
+                        }
+                    }
+                    .scaleEffect(badge.width / from.width)
+                    .position(x: badge.midX, y: badge.midY)
+            }
+        }
+    }
+
+    private static func blend(_ a: CGRect, _ b: CGRect, _ t: CGFloat) -> CGRect {
+        CGRect(x: lerp(a.minX, b.minX, t), y: lerp(a.minY, b.minY, t),
+               width: lerp(a.width, b.width, t), height: lerp(a.height, b.height, t))
+    }
+
+    /// 0 到 1，結尾前會超過 1 大約 4% 再回來
+    private static func overshoot(_ t: CGFloat) -> CGFloat {
+        let back: CGFloat = 1.1, u = t - 1
+        return 1 + (back + 1) * u * u * u + back * u * u
+    }
+
+    private static func easeInOut(_ t: CGFloat) -> CGFloat {
+        t < 0.5 ? 4 * t * t * t : 1 - pow(-2 * t + 2, 3) / 2
+    }
+}
+
+/// 「收藏」面板的內容：最高紀錄和其他累計的數字。
+/// 左上角留 40 點給從格線移過來的 icon。
+struct StatsCardView: View {
+    let title: String
+    let stats: StatsStore
+    let bestScore: Int
+    let now: Date
+    /// 展開的進度（0...1）：標題和每一列依序出現
+    var reveal: CGFloat = 1
+    /// 收合的進度（0...1）：內容在前四成就全部消失
+    var hide: CGFloat = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                Color.clear.frame(width: 40, height: 40)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 17, weight: .bold))
+                    Text("到目前為止的紀錄")
+                        .font(.system(size: 12, weight: .medium))
+                        .opacity(0.55)
+                }
+                .modifier(Appear(amount: shown(0)))
+                Spacer(minLength: 0)
+            }
+            .padding(.bottom, 12)
+
+            row(1, "對抗最久撐住", bestScore > 0 ? "\(bestScore) 秒" : "還沒有紀錄",
+                note: "icon 右上角的紅色數字就是這個")
+            row(2, "對抗玩過", "\(stats.games) 場")
+            row(3, "總共撐了", Self.duration(stats.secondsSurvived))
+            row(4, "畫過", "\(stats.strokes) 筆")
+            row(5, "認識它", "第 \(stats.dayNumber(now: now)) 天", isLast: true)
+
+            Spacer(minLength: 0)
+            Text("點一下關閉")
+                .font(.system(size: 11, weight: .medium))
+                .opacity(0.45)
+                .frame(maxWidth: .infinity)
+                .modifier(Appear(amount: shown(6)))
+        }
+        .foregroundStyle(Color.ink)
+        .padding(.horizontal, 20)
+        .padding(.top, 18)
+        .padding(.bottom, 14)
+    }
+
+    /// 第 index 個項目現在顯示多少（0...1）。越後面的越晚出現。
+    private func shown(_ index: Int) -> CGFloat {
+        let start = 0.38 + 0.05 * CGFloat(index)
+        return smoothstep(start, start + 0.3, reveal) * (1 - smoothstep(0, 0.4, hide))
+    }
+
+    private func row(_ index: Int, _ label: String, _ value: String, note: String? = nil,
+                     isLast: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text(label)
+                    .font(.system(size: 14, weight: .medium))
+                    .opacity(0.7)
+                Spacer(minLength: 8)
+                Text(value)
+                    .font(.system(size: 15, weight: .bold))
+                    .monospacedDigit()
+            }
+            if let note {
+                Text(note)
+                    .font(.system(size: 11, weight: .medium))
+                    .opacity(0.45)
+            }
+        }
+        .padding(.vertical, 9)
+        .overlay(alignment: .bottom) {
+            if !isLast { Color.ink.opacity(0.08).frame(height: 1) }
+        }
+        .modifier(Appear(amount: shown(index)))
+    }
+
+    /// 出現時從下面一點點的位置淡入
+    private struct Appear: ViewModifier {
+        let amount: CGFloat
+
+        func body(content: Content) -> some View {
+            content.opacity(amount).offset(y: (1 - amount) * 10)
+        }
+    }
+
+    /// 秒數寫成「3 分 20 秒」這種形式
+    static func duration(_ seconds: Int) -> String {
+        if seconds < 60 { return "\(seconds) 秒" }
+        if seconds < 3600 { return "\(seconds / 60) 分 \(seconds % 60) 秒" }
+        return "\(seconds / 3600) 小時 \(seconds % 3600 / 60) 分"
     }
 }

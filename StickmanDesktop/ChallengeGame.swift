@@ -453,6 +453,19 @@ final class ChallengeGame {
         start(feet: CGPoint(x: feet.x, y: groundY))
     }
 
+    /// 沙盒裡每格呼叫：對抗沒有在進行，只讓 icon 的晃動之類的效果繼續走
+    func updateIdle(dt: CGFloat) {
+        clock += dt
+        stepEffects(dt: dt)
+    }
+
+    /// 讓一個 icon 晃一下：沙盒裡火柴人按它的時候
+    func nudgeIcon(slot: Int) {
+        if let index = icons.firstIndex(where: { $0.slot == slot && $0.isAlive }) {
+            icons[index].shakeAmount = 4
+        }
+    }
+
     /// 回到沙盒：icon 全部放回去
     func stop() {
         phase = .idle
