@@ -198,7 +198,7 @@ struct PageDotsView: View {
         HStack(spacing: 7) {
             Circle().fill(Color.ink.opacity(mode == .sandbox ? 0.85 : 0.25)).frame(width: 7, height: 7)
             Circle().fill(Color.ink.opacity(mode == .challenge ? 0.85 : 0.25)).frame(width: 7, height: 7)
-            Text(mode == .sandbox ? "沙盒" : "對抗")
+            Text(mode == .sandbox ? "遊樂場" : "對抗")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Color.ink.opacity(0.7))
         }
