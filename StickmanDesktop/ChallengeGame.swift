@@ -60,9 +60,36 @@ struct Fragment {
 /// 激烈程度（intensity，0...1）是等級和怒氣合起來的值，只用來決定它的表情。
 ///
 /// 火柴人被打中後有一段固定的免疫時間，這段時間玩家的武器對它無效，畫面上它身上會有一層護盾。
+///
+/// 教學關（lesson 不是 nil）：第一次進對抗時先跑一段不計時的引導，一步一步教擋、墨水、打和護盾。
+/// 這段期間 phase 仍然是 playing，所以畫線、擊退和護盾照常運作；
+/// 不同的是秒數不前進、不升級、沒有時間暫停、icon 被砍會復原、不會進結束畫面。
+/// 每一步都會在一段時間後自動通過，玩家不會卡在教學裡。
+///
+/// 其他說明（槍、空手、護盾、武器會壞、暫停）在整個 App 裡各出現一次，由 TipStore 記錄。
 @Observable
 final class ChallengeGame {
     enum Phase { case idle, playing, over }
+    /// 教學關的步驟
+    enum Lesson {
+        /// 畫長線擋下它的進攻
+        case block
+        /// 說明電池是墨水
+        case ink
+        /// 畫短線當劍打中它
+        case strike
+        /// 說明護盾
+        case shield
+        /// 說明目標，倒數後開始正式對局
+        case ready
+    }
+    /// 要請 DeskWorld 顯示的東西
+    enum Notice {
+        /// 一則通知
+        case tip(String)
+        /// 電池的位置出現一圈漣漪，請玩家看那裡
+        case batteryPulse
+    }
     /// 一次進攻用的武器。fists 是空手用腳踢。
     enum Weapon: String { case sword, gun, fists }
     /// 火柴人手上有什麼
@@ -72,6 +99,13 @@ final class ChallengeGame {
         /// 從地上撿來的東西
         case item(UUID)
         case unarmed
+    }
+
+    /// 哪些說明已經出現過
+    let tips: TipStore
+
+    init(tips: TipStore = TipStore()) {
+        self.tips = tips
     }
 
     private(set) var phase: Phase = .idle
@@ -103,8 +137,12 @@ final class ChallengeGame {
     private(set) var level = 0
     /// 免疫時間內被打到時為 1，之後逐漸回到 0，畫面用它讓護盾閃一下
     private(set) var shieldFlash: CGFloat = 0
+    /// 教學關目前的步驟；nil 表示不在教學關
+    private(set) var lesson: Lesson?
+    /// 要顯示的通知和漣漪。DeskWorld 每格取走。
+    var notices: [Notice] = []
 
-    // 進攻的預告。畫面只在教學時（isTutorialAttack）畫出來。
+    // 進攻的預告。畫面只在有說明的那一次進攻（isTutorialAttack）畫出來。
     /// 拿劍時要砍的 icon
     private(set) var targetSlot: Int?
     /// 拿劍時身體中心接下來要經過的路線
@@ -136,8 +174,18 @@ final class ChallengeGame {
     private let maxJumpLevel = 5
     /// 進攻前停下來預告的秒數。不會隨速度縮短。
     private let windUpTime: CGFloat = 1.0
-    /// 某種武器第一次出現、畫面上有說明文字時，預告停久一點讓玩家看完
+    /// 這次進攻有說明文字時，預告停久一點讓玩家看完
     private let firstWindUpTime: CGFloat = 2.5
+    /// 教學關裡火柴人的速度倍率
+    private let lessonSpeed: CGFloat = 0.85
+    /// 「擋」這一步被砍掉幾個 icon 就自動通過；一直沒擋到也沒被砍（例如玩家都用打的）則過這麼多秒通過
+    private let lessonMaxFailures = 3
+    private let blockTimeLimit: CGFloat = 40
+    /// 「墨水」和「目標」這兩步各顯示幾秒
+    private let lessonReadTime: CGFloat = 3
+    /// 「打」這一步：前幾秒它在 dock 上來回走，之後站著不動，再過同樣的時間自動通過
+    private let strikePacingTime: CGFloat = 15
+
     /// 每次蹬牆上升的高度
     private let wallStep: CGFloat = 96
     /// icon 中幾發子彈會爆
@@ -238,8 +286,19 @@ final class ChallengeGame {
     private var spentBarriers: [UUID: Int] = [:]
     /// 同一種武器已經連續用了幾次
     private var weaponStreak = 0
-    /// 每種武器第一次出現時顯示說明文字的那一次進攻
-    private var hintAttacks: [Weapon: Int] = [:]
+    /// 有說明文字、要畫出預告的那一次進攻
+    private var introAttack: Int?
+    /// 教學關這一步已經過了幾秒
+    private var lessonTime: CGFloat = 0
+    /// 「擋」這一步已經被砍掉幾個 icon
+    private var lessonFailures = 0
+    /// 教學關裡玩家有沒有真的打中過
+    private var struckInLesson = false
+    /// 「墨水」這一步已經請玩家看電池幾次
+    private var batteryPulses = 0
+    /// 教學關裡對玩家剛才那一筆的回應（例如畫太短），顯示到 noteUntil 為止
+    private var note: String?
+    private var noteUntil: CGFloat = 0
 
     private let logger = Logger(subsystem: "StickmanDesktop", category: "challenge")
 
@@ -247,10 +306,42 @@ final class ChallengeGame {
         AppIcon.grid.enumerated().map { IconState(icon: $1, slot: $0) }
     }
 
-    /// 這次進攻是不是教學：每種武器在一場裡第一次出現時為 true。
-    /// 只有教學時才顯示說明文字、目標框、路線和彈道範圍。
+    /// 這次進攻要不要畫出目標框、路線和彈道範圍，並且預告久一點。
+    /// 教學關「擋」那一步的每次進攻，以及每種武器在整個 App 裡第一次出現的那次進攻為 true。
     var isTutorialAttack: Bool {
-        phase == .playing && !isFetching && hintAttacks[weapon] == attackCount
+        guard phase == .playing, !isFetching, introAttack == attackCount else { return false }
+        return lesson == nil || lesson == .block
+    }
+
+    var isTutorial: Bool { lesson != nil }
+
+    /// 教學關這一步的說明
+    var lessonText: String? {
+        guard phase == .playing, let lesson else { return nil }
+        switch lesson {
+        case .block:
+            return lessonFailures == 0 ? "畫一條長線，擋住紅色虛線" : "在紅色虛線經過的地方畫一條長線"
+        case .ink:
+            return "畫線會用掉右上角的電池，電池會自己回充"
+        case .strike:
+            return lessonTime < strikePacingTime ? "畫一條短線當劍，抓起來用力揮向它"
+                                                 : "它不動了。抓起劍，快速揮過它的身體"
+        case .shield:
+            return "打中了。藍色護盾消失前，再打它沒有用"
+        case .ready:
+            return "icon 全被打爆就結束，撐越久越好"
+        }
+    }
+
+    /// 教學關裡對玩家剛才那一筆的回應
+    var lessonNote: String? {
+        phase == .playing && lesson != nil && clock < noteUntil ? note : nil
+    }
+
+    /// 正式對局開始前的倒數
+    var lessonCountdown: Int? {
+        guard phase == .playing, lesson == .ready else { return nil }
+        return max(1, Int((lessonReadTime - lessonTime).rounded(.up)))
     }
 
     /// 畫面要不要畫出火柴人原本的武器
@@ -259,16 +350,6 @@ final class ChallengeGame {
     /// 正要去撿地上的武器
     private var isFetching: Bool {
         steps.contains { if case .pickUp = $0 { return true } else { return false } }
-    }
-
-    /// 教學時告訴玩家該怎麼擋
-    var hint: String? {
-        guard isTutorialAttack else { return nil }
-        switch weapon {
-        case .sword: return "畫長線擋住紅色虛線，或畫短線當劍抓起來打它"
-        case .gun: return "它會邊跑邊往上開槍，在它頭上畫長線擋子彈"
-        case .fists: return "它空手時用腳踢，一個 icon 要踢兩下才會破"
-        }
     }
 
     // MARK: 開始和結束
@@ -293,7 +374,14 @@ final class ChallengeGame {
         stunOnLanding = 0.8
         pauseCharges = 1
         chargesEarned = 0
-        hintAttacks = [:]
+        introAttack = nil
+        lesson = nil
+        lessonTime = 0
+        lessonFailures = 0
+        struckInLesson = false
+        batteryPulses = 0
+        note = nil
+        noteUntil = 0
         weapon = .sword
         armament = .own
         pendingDrop = nil
@@ -305,9 +393,26 @@ final class ChallengeGame {
         logger.info("start")
     }
 
+    /// 開始教學關。和正式對局一樣從 dock 開始，只是先走一遍教學的步驟。
+    func startTutorial(feet: CGPoint) {
+        start(feet: feet)
+        lesson = .block
+        logger.info("tutorial start")
+    }
+
+    /// 略過教學，直接開始正式對局。沒教到的說明之後照常在第一次遇到時出現。
+    func skipTutorial(groundY: CGFloat) {
+        guard lesson != nil else { return }
+        tips.finishTutorial()
+        logger.info("tutorial skipped")
+        start(feet: CGPoint(x: feet.x, y: groundY))
+    }
+
     /// 回到沙盒：icon 全部放回去
     func stop() {
         phase = .idle
+        lesson = nil
+        notices = []
         intensity = 0
         icons = Self.freshIcons()
         bullets = []
@@ -354,7 +459,12 @@ final class ChallengeGame {
 
     /// 把畫完的一筆變成對抗模式的物件。辨識不出來時回傳 nil。
     func makeItem(points: [CGPoint], kind: StrokeKind) -> DeskItem? {
-        guard phase == .playing, var item = DeskItem(points: points, kind: kind, forChallenge: true) else { return nil }
+        guard phase == .playing else { return nil }
+        guard var item = DeskItem(points: points, kind: kind, forChallenge: true) else {
+            respond(toDrawn: nil)
+            return nil
+        }
+        respond(toDrawn: item.shape)
 
         if case .box(let width, let height) = item.shape, !isTrapped {
             let body = bodyCenter
@@ -384,7 +494,9 @@ final class ChallengeGame {
 
     /// 用掉一次時間暫停。沒有次數或不在對局中時回傳 false。
     func usePauseCharge() -> Bool {
-        guard phase == .playing, pauseCharges > 0 else { return false }
+        guard phase == .playing, lesson == nil, pauseCharges > 0 else { return false }
+        // 自己找到暫停的玩家不需要再看說明
+        _ = tips.claim(.pause)
         pauseCharges -= 1
         logger.info("pause used left=\(self.pauseCharges)")
         return true
@@ -400,6 +512,7 @@ final class ChallengeGame {
         guard force || knockCooldown <= 0 else {
             // 打在護盾上
             shieldFlash = 1
+            if lesson == nil, tips.claim(.shield) { notices.append(.tip(TipStore.Tip.shield.text)) }
             return false
         }
         switch condition {
@@ -429,6 +542,10 @@ final class ChallengeGame {
         knockCooldown = Self.knockImmunity
         pendingDrop = direction
         logger.info("knocked")
+        if lesson == .strike {
+            struckInLesson = true
+            setLesson(.shield)
+        }
         return true
     }
 
@@ -460,25 +577,38 @@ final class ChallengeGame {
             feet.y = min(layout.groundY, feet.y + 700 * dt)
             stickman.setAction(.cheer(time: clock))
         case .playing:
-            elapsed += dt
             ink = min(1, ink + inkRecharge * dt)
-            rage = max(0, rage - rageDecay * dt)
-            let reached = Int(elapsed / levelInterval)
-            if reached != level {
-                level = reached
-                logger.info("level \(self.level)")
-            }
-            intensity = min(1, rage + min(0.7, 0.2 * CGFloat(level)))
-            let speed = 1 + speedPerLevel * CGFloat(level) + (maxSpeedBoost - 1) * rage
-
-            let earned = Int(elapsed / chargeInterval)
-            if earned > chargesEarned {
-                pauseCharges += earned - chargesEarned
-                chargesEarned = earned
-                logger.info("pause earned total=\(self.pauseCharges)")
-            }
-
             knockCooldown = max(0, knockCooldown - dt)
+            var speed = lessonSpeed
+            if lesson != nil {
+                // 教學關：秒數不前進，不升級，沒有怒氣，它的武器也不會被打掉
+                rage = 0
+                intensity = 0
+                pendingDrop = nil
+                stepLesson(dt: dt, items: &items, layout: layout)
+            } else {
+                elapsed += dt
+                rage = max(0, rage - rageDecay * dt)
+                let reached = Int(elapsed / levelInterval)
+                if reached != level {
+                    level = reached
+                    logger.info("level \(self.level)")
+                }
+                intensity = min(1, rage + min(0.7, 0.2 * CGFloat(level)))
+                speed = 1 + speedPerLevel * CGFloat(level) + (maxSpeedBoost - 1) * rage
+
+                let earned = Int(elapsed / chargeInterval)
+                if earned > chargesEarned {
+                    pauseCharges += earned - chargesEarned
+                    chargesEarned = earned
+                    logger.info("pause earned total=\(self.pauseCharges)")
+                }
+                // 玩了一陣子還沒用過暫停：說明一次
+                if elapsed >= 20, pauseCharges > 0, tips.claim(.pause) {
+                    notices.append(.tip(TipStore.Tip.pause.text))
+                }
+            }
+
             tidy(&items, dt: dt)
             if let direction = pendingDrop {
                 pendingDrop = nil
@@ -566,7 +696,11 @@ final class ChallengeGame {
                 logger.info("target gone slot=\(slot)")
             }
             if steps.isEmpty {
-                planAttack(layout: layout, items: &items)
+                if lesson != nil {
+                    planLesson(layout: layout)
+                } else {
+                    planAttack(layout: layout, items: &items)
+                }
                 progress = 0
             }
             guard let step = steps.first else { return }
@@ -659,6 +793,7 @@ final class ChallengeGame {
                 if !arc.falls, let id = barrierHit(from: previous, to: feet, items: items) {
                     // 撞到擋板：擋板斷掉，火柴人往後彈開，掉回 dock
                     logger.info("blocked during \(arc.name, privacy: .public)")
+                    if lesson == .block { setLesson(.ink) }
                     breakBarrier(id, items: &items)
                     rage = min(1, rage + rageFromBlock)
                     feet = previous
@@ -697,6 +832,7 @@ final class ChallengeGame {
             feet = previous
             condition = .hitting(item: id, progress: 0, didHit: false)
             logger.info("blocked on ground")
+            if lesson == .block { setLesson(.ink) }
         }
         return false
     }
@@ -768,7 +904,117 @@ final class ChallengeGame {
     private func beginAttack(with kind: Weapon) {
         weapon = kind
         attackCount += 1
-        if hintAttacks[kind] == nil { hintAttacks[kind] = attackCount }
+        if lesson != nil {
+            // 教學關的每次進攻都畫出預告
+            introAttack = attackCount
+            return
+        }
+        // 拿著玩家的武器時不預告，玩家沒有時間看說明，留到它用自己的武器時再說
+        if case .item = armament { return }
+        let tip: TipStore.Tip
+        switch kind {
+        case .sword: tip = .sword
+        case .gun: tip = .gun
+        case .fists: tip = .fists
+        }
+        if tips.claim(tip) {
+            introAttack = attackCount
+            notices.append(.tip(tip.text))
+        }
+    }
+
+    // MARK: 教學關
+
+    private func setLesson(_ next: Lesson) {
+        lesson = next
+        lessonTime = 0
+        note = nil
+        logger.info("lesson \(String(describing: next), privacy: .public)")
+    }
+
+    private func setNote(_ text: String) {
+        note = text
+        noteUntil = clock + 2.5
+    }
+
+    /// 教學關裡，玩家畫的東西不是這一步要的形狀時告訴他。shape 為 nil 表示辨識不出來。
+    private func respond(toDrawn shape: DeskItem.Shape?) {
+        switch lesson {
+        case .block:
+            switch shape {
+            case .barrier: break
+            case .sword: setNote("太短了，會變成劍。畫長一點")
+            default: setNote("這一步要畫一條長的直線")
+            }
+        case .strike:
+            switch shape {
+            case .sword: break
+            case .barrier: setNote("太長了，會變成擋板。畫短一點")
+            default: setNote("這一步要畫一條短的直線")
+            }
+        default:
+            break
+        }
+    }
+
+    /// 玩家抓著東西碰到火柴人，但揮得不夠快
+    func noteSlowSwing() {
+        if lesson == .strike { setNote("揮快一點才算打中") }
+    }
+
+    private func stepLesson(dt: CGFloat, items: inout [DeskItem], layout: DeskLayout) {
+        guard let lesson else { return }
+        lessonTime += dt
+        switch lesson {
+        case .block:
+            // 擋下來會在撞到擋板的地方換到下一步；這裡處理一直擋不到的情況
+            if lessonFailures >= lessonMaxFailures || lessonTime >= blockTimeLimit { setLesson(.ink) }
+        case .ink:
+            if batteryPulses == 0 || (batteryPulses == 1 && lessonTime >= 1.2) {
+                batteryPulses += 1
+                notices.append(.batteryPulse)
+            }
+            if lessonTime >= lessonReadTime { setLesson(.strike) }
+        case .strike:
+            if lessonTime >= strikePacingTime * 2 { setLesson(.ready) }
+        case .shield:
+            if knockCooldown <= 0 { setLesson(.ready) }
+        case .ready:
+            guard lessonTime >= lessonReadTime else { return }
+            // 教學結束：畫過的東西清掉，開始正式對局
+            tips.finishTutorial()
+            _ = tips.claim(.sword)
+            if struckInLesson { _ = tips.claim(.shield) }
+            for item in items { brokenStrokes.append(contentsOf: item.worldStrokes.map(\.points)) }
+            items.removeAll()
+            logger.info("tutorial done struck=\(self.struckInLesson)")
+            start(feet: CGPoint(x: feet.x, y: layout.groundY))
+        }
+    }
+
+    /// 教學關裡火柴人接下來做什麼
+    private func planLesson(layout: DeskLayout) {
+        if feet.y < layout.groundY - 1 {
+            condition = .falling(velocity: .zero)
+            return
+        }
+        // 被砍掉的 icon 放回去
+        if icons.contains(where: { !$0.isAlive }) { icons = Self.freshIcons() }
+
+        switch lesson {
+        case .block:
+            beginAttack(with: .sword)
+            planSword(layout: layout, kick: false)
+        case .strike where lessonTime < strikePacingTime:
+            // 在 dock 上來回走，讓玩家練習打會動的目標
+            let range = layout.walkRange
+            let left = range.lowerBound + 30
+            let right = range.upperBound - 30
+            steps = [.run(toX: feet.x < (left + right) / 2 ? right : left)]
+        default:
+            // 站著不動
+            steps = [.windUp(duration: 0.25)]
+        }
     }
 
     // MARK: 武器
@@ -865,7 +1111,7 @@ final class ChallengeGame {
     }
 
     private var currentWindUp: CGFloat {
-        hintAttacks[weapon] == attackCount ? firstWindUpTime : windUpTime
+        introAttack == attackCount ? firstWindUpTime : windUpTime
     }
 
     /// 進攻前的預告。拿著玩家畫的武器時不預告，直接進攻，
@@ -1100,6 +1346,11 @@ final class ChallengeGame {
 
         let left = icons.filter(\.isAlive).count
         logger.info("icon removed slot=\(slot) by=\(cause, privacy: .public) left=\(left)")
+        if lesson != nil {
+            // 教學關不會結束，被砍掉的 icon 在它下一次行動前放回去
+            if lesson == .block { lessonFailures += 1 }
+            return
+        }
         if left == 0 { finish() }
     }
 

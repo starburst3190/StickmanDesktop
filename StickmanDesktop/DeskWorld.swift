@@ -37,7 +37,13 @@ final class DeskWorld {
     enum Mode { case sandbox, challenge }
 
     let stickman = StickmanModel()
-    let game = ChallengeGame()
+    let game: ChallengeGame
+
+    /// - Parameter tips: 哪些說明已經出現過的紀錄。測試時換成只留在記憶體的版本。
+    init(tips: TipStore = TipStore()) {
+        game = ChallengeGame(tips: tips)
+    }
+
     private(set) var mode: Mode = .sandbox
     /// 玩家的東西打中火柴人的次數
     private(set) var hitCount = 0
@@ -52,6 +58,11 @@ final class DeskWorld {
     /// 最近一次 update 的時間，畫面用它計算淡出進度
     private(set) var now: Date = .now
     private(set) var blasts: [Blast] = []
+    /// 正在顯示的通知
+    private(set) var banner: Banner?
+    private(set) var ripples: [Ripple] = []
+    /// 墨水用盡的次數。每次增加，狀態列的電池就抖一下。
+    private(set) var inkOutCount = 0
 
     /// 時間暫停還剩幾秒（無條件進位）；nil 表示沒有在暫停
     private(set) var pauseSecondsLeft: Int?
@@ -127,6 +138,11 @@ final class DeskWorld {
     /// 墨水用完，這一筆不能再延長
     private var strokeCutOff = false
     private var touch: Touch = .none
+    /// 還沒顯示的通知
+    @ObservationIgnored private var bannerQueue: [String] = []
+    /// 這一局已經用通知說過「墨水用盡」。之後只靠電池的漣漪提示。
+    @ObservationIgnored private var saidInkOut = false
+    @ObservationIgnored private var saidPauseInkOut = false
     @ObservationIgnored private var pauseRemaining: CGFloat = 0
     /// pauseStrokes 每一筆的種類
     @ObservationIgnored private var pauseKinds: [StrokeKind] = []
@@ -169,11 +185,14 @@ final class DeskWorld {
                 let cost = distance / pauseInkCapacity
                 guard pauseInk >= cost else {
                     strokeCutOff = true
+                    inkRanOut(at: point, duringPause: true)
                     return
                 }
                 pauseInk -= cost
             } else if mode == .challenge, !game.spendInk(forDistance: distance) {
                 strokeCutOff = true
+                // 結束畫面上 spendInk 也會回傳 false，那不是墨水用盡
+                if game.phase == .playing { inkRanOut(at: point, duringPause: false) }
                 return
             }
             liveStroke.append(point)
@@ -212,8 +231,14 @@ final class DeskWorld {
                 setMode(mode == .sandbox ? .challenge : .sandbox, layout: layout)
             } else if let layout, let start = points.first, mode == .challenge,
                       layout.pauseButtonFrame.contains(start) {
-                // 時間暫停按鈕：暫停中是「完成」
-                if isPaused {
+                // 時間暫停按鈕：暫停中是「完成」，教學關是「略過」
+                if game.isTutorial {
+                    items = []
+                    shots = []
+                    game.skipTutorial(groundY: layout.groundY)
+                    // 「略過」和「暫停」在同一個位置：連點兩下不要把暫停用掉
+                    pauseEndedAt = now
+                } else if isPaused {
                     finishPause()
                 } else if now.timeIntervalSince(pauseEndedAt) > 1 {
                     // 倒數剛結束時才按到「完成」，不要當成再按一次暫停
@@ -228,11 +253,12 @@ final class DeskWorld {
                     pausePreview = nil
                 }
             } else if mode == .challenge {
-                // 結束畫面：點一下再來一次
+                // 結束畫面：點「重看教學」從教學關重來，點其他地方再來一次
                 if game.phase == .over, game.overTime > 0.8, let layout {
-                    items = []
-                    shots = []
-                    game.start(feet: CGPoint(x: stickman.x, y: layout.groundY))
+                    if let start = points.first, layout.replayButtonFrame.contains(start) {
+                        game.tips.reset()
+                    }
+                    beginGame(layout: layout)
                 }
             } else {
                 // 只是點一下或按著不動：多看一會兒
@@ -276,6 +302,53 @@ final class DeskWorld {
         if layout.pageDotsFrame.contains(point) { return true }
         guard mode == .challenge else { return false }
         return layout.pauseButtonFrame.contains(point) || (isPaused && layout.redrawButtonFrame.contains(point))
+    }
+
+    // MARK: 通知和漣漪
+
+    /// 排一則通知。同樣的文字已經在顯示或排隊時不重複。
+    func showBanner(_ text: String) {
+        guard banner?.text != text, !bannerQueue.contains(text) else { return }
+        bannerQueue.append(text)
+    }
+
+    /// 玩家用的武器壞了或子彈用完（自己畫的和從火柴人那裡撿的都算）：整個 App 說明一次
+    private func noteWeaponGone() {
+        if mode == .challenge, !game.isTutorial, game.tips.claim(.brokenWeapon) {
+            showBanner(TipStore.Tip.brokenWeapon.text)
+        }
+    }
+
+    private func stepBanner() {
+        if let banner, now.timeIntervalSince(banner.start) > Banner.duration { self.banner = nil }
+        if banner == nil, !bannerQueue.isEmpty {
+            banner = Banner(text: bannerQueue.removeFirst(), start: now)
+        }
+    }
+
+    private func clearNotices() {
+        banner = nil
+        bannerQueue = []
+        ripples = []
+        saidInkOut = false
+        saidPauseInkOut = false
+    }
+
+    /// 墨水不夠，這一筆在 point 被截斷：電池和手指的位置各出現一圈紅色漣漪。
+    /// 通知每一局只出現第一次，暫停時的墨水另外算。
+    private func inkRanOut(at point: CGPoint, duringPause: Bool) {
+        guard let layout else { return }
+        ripples.append(Ripple(center: layout.batteryCenter, start: now, reach: 26, isWarning: true))
+        ripples.append(Ripple(center: point, start: now, reach: 18, isWarning: true))
+        inkOutCount += 1
+        if duringPause {
+            if !saidPauseInkOut { showBanner("這次暫停的墨水用完了") }
+            saidPauseInkOut = true
+        } else {
+            if !saidInkOut { showBanner("墨水用盡，等電池回充") }
+            saidInkOut = true
+        }
+        logger.info("ink out pause=\(duringPause)")
     }
 
     // MARK: 時間暫停
@@ -498,6 +571,7 @@ final class DeskWorld {
         items[index].ammo -= 1
         logger.info("fire left=\(self.items[index].ammo)")
         if items[index].ammo <= 0 {
+            noteWeaponGone()
             fade(items[index])
             items.remove(at: index)
             touch = .spent
@@ -613,8 +687,15 @@ final class DeskWorld {
                 // 速度取最近 0.07 秒的平均，接觸則看這一格掃過的線段
                 let start = oldest.points[offset]
                 let speed = hypot(to.x - start.x, to.y - start.y) / window
-                guard speed >= needed,
-                      segmentDistance(from, to, bodyLow, bodyHigh) <= bodyRadius else { continue }
+                guard speed >= needed else {
+                    // 抓著的東西碰到它但不夠快：教學關會提醒玩家揮快一點
+                    if item.isHeldByFinger, speed >= 40, game.isTutorial,
+                       segmentDistance(from, to, bodyLow, bodyHigh) <= bodyRadius {
+                        game.noteSlowSwing()
+                    }
+                    continue
+                }
+                guard segmentDistance(from, to, bodyLow, bodyHigh) <= bodyRadius else { continue }
                 let direction: CGFloat = abs(to.x - from.x) > 0.5 ? (to.x > from.x ? 1 : -1)
                                                                   : (stickman.x >= item.position.x ? 1 : -1)
                 hit = (index, direction, speed)
@@ -639,6 +720,7 @@ final class DeskWorld {
             items[hit.index].hitPoints -= 1
             if items[hit.index].hitPoints <= 0 {
                 if items[hit.index].isHeldByFinger { touch = .spent }
+                noteWeaponGone()
                 fade(items[hit.index])
                 items.remove(at: hit.index)
             }
@@ -693,6 +775,7 @@ final class DeskWorld {
         blasts = []
         fadingStrokes = []
         cancelPause()
+        clearNotices()
         stickman.isHoldingSword = false
         stickman.setAction(.none)
         activity = .wander
@@ -702,11 +785,25 @@ final class DeskWorld {
         stickman.place(x: x)
         switch newMode {
         case .challenge:
-            game.start(feet: CGPoint(x: x, y: layout.groundY))
+            beginGame(layout: layout)
         case .sandbox:
             game.stop()
             stickman.anger = 0
             restUntil = Date.now.addingTimeInterval(0.6)
+        }
+    }
+
+    /// 開始一局對抗。教學還沒做過就先進教學關。
+    private func beginGame(layout: DeskLayout) {
+        items = []
+        shots = []
+        blasts = []
+        clearNotices()
+        let feet = CGPoint(x: stickman.x, y: layout.groundY)
+        if game.tips.isTutorialDone {
+            game.start(feet: feet)
+        } else {
+            game.startTutorial(feet: feet)
         }
     }
 
@@ -746,6 +843,8 @@ final class DeskWorld {
 
         fadingStrokes.removeAll { now.timeIntervalSince($0.start) > FadingStroke.duration }
         blasts.removeAll { now.timeIntervalSince($0.start) > Blast.duration }
+        ripples.removeAll { now.timeIntervalSince($0.start) > Ripple.duration }
+        stepBanner()
 
         if isPaused {
             // 時間暫停：物件、子彈、火柴人和對抗的計時都不前進，只有倒數照真實時間走
@@ -782,6 +881,15 @@ final class DeskWorld {
                 fadingStrokes.append(FadingStroke(points: points, start: now))
             }
             game.brokenStrokes = []
+            for notice in game.notices {
+                switch notice {
+                case .tip(let text):
+                    showBanner(text)
+                case .batteryPulse:
+                    ripples.append(Ripple(center: layout.batteryCenter, start: now, reach: 30, isWarning: false))
+                }
+            }
+            game.notices = []
             ringOpacity = 0
             stickman.finishFrame(dt: dt)
             return

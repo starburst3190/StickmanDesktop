@@ -21,12 +21,14 @@ struct DesktopView: View {
                 IconGridView(layout: layout, game: world.game)
                 DockView(layout: layout, icons: AppIcon.dock)
                 StatusBarView(layout: layout, game: world.game,
-                              pauseInk: world.isPaused ? world.pauseInk : nil)
+                              pauseInk: world.isPaused ? world.pauseInk : nil,
+                              shake: world.inkOutCount)
                 PageDotsView(layout: layout, mode: world.mode)
                 PauseView(layout: layout, world: world)
                 WorldView(world: world, layout: layout)
                 if !world.isPaused { HintView(layout: layout, game: world.game) }
                 GameOverView(layout: layout, game: world.game)
+                BannerView(layout: layout, world: world)
             }
             .frame(width: layout.size.width, height: layout.size.height)
             .contentShape(Rectangle())
