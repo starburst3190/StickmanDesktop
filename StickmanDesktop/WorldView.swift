@@ -14,10 +14,14 @@ struct WorldView: View {
                 if world.mode == .challenge { drawHints(in: &context) }
                 drawItems(in: &context, held: false)
                 drawStickman(in: &context)
+                if world.mode == .challenge { drawShield(in: &context) }
                 // 拿在手上的劍畫在火柴人前面
                 drawItems(in: &context, held: true)
                 if world.mode == .challenge { drawBattle(in: &context) }
+                drawShots(in: &context)
+                drawBlasts(in: &context)
                 drawFingerRing(in: &context)
+                drawPauseStrokes(in: &context)
                 drawLiveStroke(in: &context)
             }
             .onChange(of: timeline.date) { _, now in
@@ -35,12 +39,46 @@ struct WorldView: View {
     }
 
     private func drawItems(in context: inout GraphicsContext, held: Bool) {
-        for item in world.items where item.isHeld == held {
+        for item in world.items where (item.holder == .stickman) == held {
             // 擋板擋到子彈時閃紅色
             let color = item.flash > 0.05 ? Color.warning : Color.ink
-            context.stroke(path(through: item.worldPoints, closed: item.isClosed),
-                           with: .color(color), style: inkStyle)
+            for stroke in item.worldStrokes {
+                context.stroke(path(through: stroke.points, closed: stroke.isClosed),
+                               with: .color(color), style: inkStyle)
+            }
         }
+    }
+
+    /// 時間暫停時已經畫好、還沒變成物件的筆畫
+    private func drawPauseStrokes(in context: inout GraphicsContext) {
+        for points in world.pauseStrokes {
+            context.stroke(path(through: points), with: .color(.ink), style: inkStyle)
+        }
+    }
+
+    /// 炸彈爆炸：一個往外擴大、逐漸變淡的圓圈
+    private func drawBlasts(in context: inout GraphicsContext) {
+        for blast in world.blasts {
+            let progress = min(max(world.now.timeIntervalSince(blast.start) / Blast.duration, 0), 1)
+            let radius = DeskItem.blastRadius * (0.25 + 0.75 * progress)
+            let circle = Path(ellipseIn: CGRect(x: blast.center.x - radius, y: blast.center.y - radius,
+                                                width: radius * 2, height: radius * 2))
+            context.fill(circle, with: .color(Color(hex: 0xF0A030).opacity(0.25 * (1 - progress))))
+            context.stroke(circle, with: .color(Color.ink.opacity(0.7 * (1 - progress))), lineWidth: 3)
+        }
+    }
+
+    /// 玩家的槍射出的子彈：沿著飛行方向的短線
+    private func drawShots(in context: inout GraphicsContext) {
+        guard !world.shots.isEmpty else { return }
+        var path = Path()
+        for shot in world.shots {
+            let speed = max(hypot(shot.velocity.dx, shot.velocity.dy), 0.001)
+            path.move(to: shot.position)
+            path.addLine(to: CGPoint(x: shot.position.x - shot.velocity.dx / speed * 9,
+                                     y: shot.position.y - shot.velocity.dy / speed * 9))
+        }
+        context.stroke(path, with: .color(.ink), style: StrokeStyle(lineWidth: 3, lineCap: .round))
     }
 
     private func drawLiveStroke(in context: inout GraphicsContext) {
@@ -95,6 +133,28 @@ struct WorldView: View {
     }
 
     // MARK: 對抗模式
+
+    /// 免疫時間內火柴人身上的護盾：包住頭、身體和腳的橢圓。
+    /// 最後 0.4 秒逐漸消失；打在護盾上的那一下會變亮。
+    private func drawShield(in context: inout GraphicsContext) {
+        let game = world.game
+        let amount = game.shield
+        guard amount > 0 else { return }
+        let skeleton = world.stickman.skeleton(groundY: layout.groundY)
+        let radius = StickmanSkeleton.headRadius
+        let points = [skeleton.hip, skeleton.neck, skeleton.frontKnee, skeleton.backKnee,
+                      skeleton.frontFoot, skeleton.backFoot,
+                      CGPoint(x: skeleton.head.x - radius, y: skeleton.head.y - radius),
+                      CGPoint(x: skeleton.head.x + radius, y: skeleton.head.y + radius)]
+        let frame = StrokeClassifier.boundingBox(points).insetBy(dx: -13, dy: -9)
+        let fade = min(1, amount * ChallengeGame.knockImmunity / 0.4)
+        let flash = game.shieldFlash
+        let colour = Color(hex: 0x3F8FE0)
+        let bubble = Path(ellipseIn: frame)
+        context.fill(bubble, with: .color(colour.opacity((0.1 + 0.25 * flash) * fade)))
+        context.stroke(bubble, with: .color(colour.opacity((0.55 + 0.45 * flash) * fade)),
+                       lineWidth: 2.5 + 1.5 * flash)
+    }
 
     /// 教學時的進攻預告：劍的目標和路線、槍會掃過的範圍
     private func drawHints(in context: inout GraphicsContext) {
@@ -159,7 +219,19 @@ struct WorldView: View {
                     y: hand.y + along.dy * forward + across.dy * side)
         }
 
+        // 撿來的武器是場上的物件，由 drawItems 畫；這裡只畫它原本的武器
+        guard game.holdsOwnWeapon else {
+            if game.muzzleFlash > 0,
+               let held = world.items.first(where: { $0.holder == .stickman }), case .gun = held.shape {
+                let muzzle = held.muzzle
+                context.fill(Path(ellipseIn: CGRect(x: muzzle.x - 5, y: muzzle.y - 5, width: 10, height: 10)),
+                             with: .color(Color(hex: 0xF0A030)))
+            }
+            return
+        }
         switch game.weapon {
+        case .fists:
+            break
         case .sword:
             var sword = Path()
             sword.move(to: point(-4))

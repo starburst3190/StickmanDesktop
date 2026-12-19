@@ -20,10 +20,12 @@ struct DesktopView: View {
                 WallpaperView()
                 IconGridView(layout: layout, game: world.game)
                 DockView(layout: layout, icons: AppIcon.dock)
-                StatusBarView(layout: layout, game: world.game)
+                StatusBarView(layout: layout, game: world.game,
+                              pauseInk: world.isPaused ? world.pauseInk : nil)
                 PageDotsView(layout: layout, mode: world.mode)
+                PauseView(layout: layout, world: world)
                 WorldView(world: world, layout: layout)
-                HintView(layout: layout, game: world.game)
+                if !world.isPaused { HintView(layout: layout, game: world.game) }
                 GameOverView(layout: layout, game: world.game)
             }
             .frame(width: layout.size.width, height: layout.size.height)
