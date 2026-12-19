@@ -30,6 +30,8 @@ struct StatusBarView: View {
     let game: ChallengeGame
     /// 時間暫停中還能畫多少；不在暫停時是 nil
     var pauseInk: CGFloat? = nil
+    /// 每次改變，電池就左右抖一下（墨水用盡）
+    var shake = 0
 
     var body: some View {
         let isPlaying = game.phase != .idle
@@ -50,7 +52,15 @@ struct StatusBarView: View {
             .position(x: layout.size.width * 0.17, y: layout.statusBarMidY)
 
             BatteryView(level: pauseInk ?? (isPlaying ? game.ink : 1))
-                .position(x: layout.size.width * 0.83, y: layout.statusBarMidY)
+                .keyframeAnimator(initialValue: CGFloat(0), trigger: shake) { battery, offset in
+                    battery.offset(x: offset)
+                } keyframes: { _ in
+                    LinearKeyframe(4, duration: 0.05)
+                    LinearKeyframe(-4, duration: 0.1)
+                    LinearKeyframe(3, duration: 0.1)
+                    LinearKeyframe(0, duration: 0.08)
+                }
+                .position(x: layout.batteryCenter.x, y: layout.batteryCenter.y)
         }
     }
 }
@@ -98,6 +108,17 @@ struct IconGridView: View {
                                     .position(x: hole.x * frame.width, y: hole.y * frame.height)
                             }
                         }
+                        .overlay {
+                            // 被踢出來的裂痕：深色的線，旁邊一條白色的反光
+                            ForEach(Array(state.cracks.enumerated()), id: \.offset) { _, crack in
+                                CrackShape(crack: crack)
+                                    .stroke(Color.white.opacity(0.55), style: StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round))
+                                    .offset(x: 1, y: 1)
+                                CrackShape(crack: crack)
+                                    .stroke(Color.ink.opacity(0.85), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+                            }
+                            .clipShape(RoundedRectangle(cornerRadius: frame.width * 0.225, style: .continuous))
+                        }
                         .overlay(alignment: .topTrailing) {
                             // 最佳紀錄（秒）顯示成最後一個 icon 上的紅色數字
                             if state.slot == AppIcon.grid.count - 1, game.bestScore > 0 {
@@ -113,6 +134,19 @@ struct IconGridView: View {
                 }
             }
         }
+    }
+}
+
+/// 一道裂痕的形狀
+struct CrackShape: Shape {
+    let crack: Crack
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        for branch in crack.branches {
+            path.addLines(branch.map { CGPoint(x: rect.minX + $0.x * rect.width, y: rect.minY + $0.y * rect.height) })
+        }
+        return path
     }
 }
 
@@ -152,6 +186,7 @@ struct PageDotsView: View {
 }
 
 /// 時間暫停的按鈕和暫停中的畫面。點擊由 DeskWorld 依位置判斷。
+/// - 教學關：同一個位置是「略過」。
 /// - 平常：一顆「暫停 ×次數」的按鈕。
 /// - 暫停中：整個畫面蓋一層淡藍色，按鈕變成「完成」和倒數，另外有「重畫」、目前會變成什麼的說明，
 ///   以及一排四種進階武器的圖示。圖示只提示有哪些武器和大概的樣子，不說明筆畫順序；
@@ -165,7 +200,10 @@ struct PauseView: View {
         ZStack(alignment: .topLeading) {
             if world.mode == .challenge, game.phase == .playing {
                 let button = layout.pauseButtonFrame
-                if let seconds = world.pauseSecondsLeft {
+                if game.isTutorial {
+                    label("略過", isStrong: false)
+                        .position(x: button.midX, y: button.midY)
+                } else if let seconds = world.pauseSecondsLeft {
                     Color(hex: 0x2F4A8A).opacity(0.1)
                     label("完成 \(seconds)", isStrong: true)
                         .position(x: button.midX, y: button.midY)
@@ -263,21 +301,79 @@ struct WeaponChip: View {
     }
 }
 
-/// 每種武器第一次出現時顯示的說明
+/// 從螢幕上方滑下來的通知：遊戲中的單句說明
+struct BannerView: View {
+    let layout: DeskLayout
+    let world: DeskWorld
+
+    var body: some View {
+        if let banner = world.banner {
+            let age = world.now.timeIntervalSince(banner.start)
+            let entering = min(1, max(0, age / Banner.slide))
+            let leaving = min(1, max(0, (Banner.duration - age) / Banner.slide))
+            let shown = CGFloat(min(entering, leaving))
+            HStack(spacing: 10) {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.ink)
+                    .frame(width: 30, height: 30)
+                    .overlay {
+                        Image(systemName: "pencil.tip")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Color.paper)
+                    }
+                Text(banner.text)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.ink)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .frame(width: layout.size.width - 28, height: 52)
+            .background(Color.paper, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.ink.opacity(0.12), lineWidth: 1)
+            }
+            .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
+            .opacity(shown)
+            .position(x: layout.size.width / 2, y: layout.bannerMidY - (1 - shown) * 90)
+        }
+    }
+}
+
+/// 教學關的畫面：這一步的說明、對玩家剛才那一筆的回應，以及開始前的倒數
 struct HintView: View {
     let layout: DeskLayout
     let game: ChallengeGame
 
     var body: some View {
-        if let hint = game.hint {
-            Text(hint)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Color.warning)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(Color.paper.opacity(0.9), in: Capsule())
-                .position(x: layout.size.width / 2, y: layout.pageDotsFrame.minY - 26)
+        if let text = game.lessonText {
+            ZStack(alignment: .topLeading) {
+                capsule(text, color: .ink)
+                    .position(x: layout.size.width / 2, y: layout.pageDotsFrame.minY - 26)
+                if let note = game.lessonNote {
+                    capsule(note, color: .warning)
+                        .position(x: layout.size.width / 2, y: layout.pageDotsFrame.minY - 60)
+                }
+                if let seconds = game.lessonCountdown {
+                    Text("\(seconds)")
+                        .font(.system(size: 64, weight: .bold))
+                        .monospacedDigit()
+                        .foregroundStyle(Color.ink.opacity(0.8))
+                        .position(x: layout.size.width / 2, y: layout.pageDotsFrame.minY - 110)
+                }
+            }
         }
+    }
+
+    private func capsule(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Color.paper.opacity(0.92), in: Capsule())
+            .overlay { Capsule().stroke(Color.ink.opacity(0.1), lineWidth: 1) }
     }
 }
 
@@ -301,6 +397,15 @@ struct GameOverView: View {
             }
             .foregroundStyle(Color.ink)
             .position(x: layout.size.width / 2, y: layout.size.height * 0.36)
+
+            let replay = layout.replayButtonFrame
+            Text("重看教學")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color.ink.opacity(0.7))
+                .frame(width: replay.width, height: replay.height)
+                .background(Color.white.opacity(0.6), in: Capsule())
+                .overlay { Capsule().stroke(Color.ink.opacity(0.1), lineWidth: 1) }
+                .position(x: replay.midX, y: replay.midY)
         }
     }
 }

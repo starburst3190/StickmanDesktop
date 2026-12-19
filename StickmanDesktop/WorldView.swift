@@ -21,6 +21,7 @@ struct WorldView: View {
                 drawShots(in: &context)
                 drawBlasts(in: &context)
                 drawFingerRing(in: &context)
+                drawRipples(in: &context)
                 drawPauseStrokes(in: &context)
                 drawLiveStroke(in: &context)
             }
@@ -53,6 +54,19 @@ struct WorldView: View {
     private func drawPauseStrokes(in context: inout GraphicsContext) {
         for points in world.pauseStrokes {
             context.stroke(path(through: points), with: .color(.ink), style: inkStyle)
+        }
+    }
+
+    /// 墨水用盡等提示用的漣漪
+    private func drawRipples(in context: inout GraphicsContext) {
+        for ripple in world.ripples {
+            let t = min(1, max(0, CGFloat(world.now.timeIntervalSince(ripple.start) / Ripple.duration)))
+            let radius = 6 + (ripple.reach - 6) * (1 - (1 - t) * (1 - t))
+            let frame = CGRect(x: ripple.center.x - radius, y: ripple.center.y - radius,
+                               width: radius * 2, height: radius * 2)
+            let color = ripple.isWarning ? Color.warning : Color.ink
+            context.stroke(Path(ellipseIn: frame), with: .color(color.opacity(0.8 * (1 - t))),
+                           lineWidth: 2.5 * (1 - 0.5 * t))
         }
     }
 

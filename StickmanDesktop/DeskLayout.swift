@@ -37,6 +37,12 @@ struct DeskLayout {
         CGRect(x: columnX(index), y: dockFrame.minY + 14, width: iconSize, height: iconSize)
     }
 
+    /// 狀態列上電池的中心
+    var batteryCenter: CGPoint { CGPoint(x: size.width * 0.83, y: statusBarMidY) }
+
+    /// 通知的中心高度：在狀態列下面，不蓋到電池
+    var bannerMidY: CGFloat { statusBarMidY + 44 }
+
     // MARK: 模式切換
 
     /// 切換沙盒和對抗的按鈕，在 dock 上方、火柴人頭頂以上
@@ -52,6 +58,11 @@ struct DeskLayout {
     /// 暫停中的「重畫」按鈕，在模式切換按鈕左邊
     var redrawButtonFrame: CGRect {
         CGRect(x: pageDotsFrame.minX - 94, y: pageDotsFrame.minY, width: 84, height: 30)
+    }
+
+    /// 結束畫面上的「重看教學」按鈕，在成績下面
+    var replayButtonFrame: CGRect {
+        CGRect(x: size.width / 2 - 48, y: size.height * 0.36 + 62, width: 96, height: 30)
     }
 
     // MARK: 火柴人
