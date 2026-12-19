@@ -154,6 +154,10 @@ struct LineMap {
     let paths: [LinePath]
 
     private let groundY: CGFloat
+    /// 每條線的第一個節點是第幾個
+    private let lineStart: [Int]
+    /// 每個節點站不站得上去（低於地面的不行）
+    private let standable: [Bool]
     /// 每個節點屬於哪條線的第幾點
     private let nodeLine: [Int]
     private let nodeIndex: [Int]
@@ -170,7 +174,9 @@ struct LineMap {
         paths = lines.compactMap { LinePath(id: $0.id, stroke: $0.points) }
 
         var nodeLine: [Int] = [], nodeIndex: [Int] = [], position: [CGPoint] = [], elevation: [CGFloat] = []
+        var lineStart: [Int] = []
         for (line, path) in paths.enumerated() {
+            lineStart.append(position.count)
             for (index, point) in path.points.enumerated() {
                 nodeLine.append(line)
                 nodeIndex.append(index)
@@ -229,6 +235,8 @@ struct LineMap {
             }
         }
 
+        self.lineStart = lineStart
+        self.standable = canStand
         self.nodeLine = nodeLine
         self.nodeIndex = nodeIndex
         self.position = position
@@ -288,16 +296,45 @@ struct LineMap {
 
     /// 從某個節點回到地面的路線。回不去（只能直接往下掉）回傳 nil。
     func tripDown(from node: Int) -> Trip? {
-        guard position.indices.contains(node) else { return nil }
+        guard var trip = trip(from: node, toAny: groundNodes.map { ($0, Self.groundCost(elevation[$0])) }) else { return nil }
+        trip.groundPoint = position[trip.end]
+        trip.groundElevation = max(0, elevation[trip.end])
+        return trip
+    }
+
+    // MARK: 去碰 icon 用的查詢
+
+    /// 站得上去、而且不在陡坡上的節點：火柴人可以站在這裡伸腳或起跳
+    var perches: [(node: Int, point: CGPoint)] {
+        position.indices.compactMap { node in
+            guard standable[node] else { return nil }
+            let steep = paths[nodeLine[node]].steepness(at: CGFloat(nodeIndex[node]) * LinePath.spacing)
+            return steep < 0.5 ? (node, position[node]) : nil
+        }
+    }
+
+    func point(of node: Int) -> CGPoint { position[node] }
+
+    func lineID(of node: Int) -> UUID { paths[nodeLine[node]].id }
+
+    /// 某條線上離 distance（沿線的距離）最近的節點
+    func node(line: Int, distance: CGFloat) -> Int? {
+        guard paths.indices.contains(line) else { return nil }
+        let index = min(max(Int((distance / LinePath.spacing).rounded()), 0), paths[line].points.count - 1)
+        return lineStart[line] + index
+    }
+
+    /// 從某個節點到 targets 其中一個節點的路線。groundPoint 填的是終點的位置。
+    func trip(from node: Int, toAny targets: [(node: Int, extra: CGFloat)]) -> Trip? {
+        guard position.indices.contains(node), !targets.isEmpty else { return nil }
         let search = Self.cheapest(from: [(node, 0)], edges: edges, count: position.count)
-        guard let exit = groundNodes.filter({ search.cost[$0].isFinite })
-            .min(by: { search.cost[$0] + Self.groundCost(elevation[$0]) < search.cost[$1] + Self.groundCost(elevation[$1]) })
-        else { return nil }
-        var nodes = [exit]
+        guard let best = targets.filter({ search.cost[$0.node].isFinite })
+            .min(by: { search.cost[$0.node] + $0.extra < search.cost[$1.node] + $1.extra }) else { return nil }
+        var nodes = [best.node]
         while let last = nodes.last, search.previous[last] >= 0 { nodes.append(search.previous[last]) }
         nodes.reverse()
-        return Trip(legs: legs(through: nodes), groundPoint: position[exit],
-                    groundElevation: max(0, elevation[exit]), end: exit)
+        return Trip(legs: legs(through: nodes), groundPoint: position[best.node],
+                    groundElevation: max(0, elevation[best.node]), end: best.node)
     }
 
     /// 和地面之間跳一次的花費：越高越貴，所以會選離地最近的地方上下

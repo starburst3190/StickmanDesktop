@@ -18,7 +18,7 @@ struct DesktopView: View {
                                     safeBottom: insets.bottom)
             ZStack(alignment: .topLeading) {
                 WallpaperView()
-                IconGridView(layout: layout, game: world.game)
+                IconGridView(layout: layout, game: world.game, hiddenSlot: world.panel?.slot)
                 DockView(layout: layout, icons: AppIcon.dock)
                 StatusBarView(layout: layout, game: world.game,
                               pauseInk: world.isPaused ? world.pauseInk : nil,
@@ -29,6 +29,7 @@ struct DesktopView: View {
                 WorldView(world: world, layout: layout)
                 if !world.isPaused { HintView(layout: layout, game: world.game) }
                 GameOverView(layout: layout, game: world.game)
+                IconPanelView(layout: layout, world: world)
                 BannerView(layout: layout, world: world)
             }
             .frame(width: layout.size.width, height: layout.size.height)

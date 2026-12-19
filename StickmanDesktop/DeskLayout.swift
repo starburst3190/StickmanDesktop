@@ -58,6 +58,12 @@ struct DeskLayout {
     /// 沙盒的「清空」按鈕，和對抗的時間暫停按鈕在同一個位置
     var clearButtonFrame: CGRect { pauseButtonFrame }
 
+    /// 點 icon 之後展開的面板，在 icon 區的中間
+    var panelFrame: CGRect {
+        let width = min(size.width - 40, 330)
+        return CGRect(x: (size.width - width) / 2, y: gridTop + 36, width: width, height: 318)
+    }
+
     /// 暫停中的「重畫」按鈕，在模式切換按鈕左邊
     var redrawButtonFrame: CGRect {
         CGRect(x: pageDotsFrame.minX - 94, y: pageDotsFrame.minY, width: 84, height: 30)

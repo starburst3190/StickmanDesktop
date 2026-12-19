@@ -45,12 +45,55 @@ final class DeskWorld {
     /// - Parameters:
     ///   - tips: 哪些說明已經出現過的紀錄。測試時換成只留在記憶體的版本。
     ///   - sandbox: 沙盒的存檔。
-    init(tips: TipStore = TipStore(), sandbox: SandboxStore = SandboxStore()) {
+    init(tips: TipStore = TipStore(), sandbox: SandboxStore = SandboxStore(), stats: StatsStore = StatsStore()) {
         game = ChallengeGame(tips: tips)
         sandboxStore = sandbox
+        self.stats = stats
     }
 
     private let sandboxStore: SandboxStore
+    /// 場數、筆畫數這些紀錄，顯示在「收藏」展開的面板裡
+    let stats: StatsStore
+
+    /// 點 icon 之後展開的面板
+    struct IconPanel {
+        let slot: Int
+        var opened: Date
+        /// 開始關閉的時間。還開著是 nil。
+        var closing: Date?
+
+        static let openTime: TimeInterval = 0.4
+        static let closeTime: TimeInterval = 0.4
+    }
+
+    private(set) var panel: IconPanel?
+    /// 玩家點了這一格的 icon，火柴人還沒按到
+    @ObservationIgnored private var pendingPress: Int?
+    /// 過了這個時間還沒按到（例如一直被打下來），面板直接打開
+    @ObservationIgnored private var pressDeadline: Date = .distantFuture
+    /// 這一場已經記進場數了
+    @ObservationIgnored private var gameCounted = false
+
+    /// 點了火柴人會去按的 icon。目前只有最後一格「收藏」。
+    static let pressableSlot = AppIcon.grid.count - 1
+    /// 離 icon 下方這麼近就起跳，不用走到正下方
+    private let pressRunUp: CGFloat = 50
+    /// 點了 icon 之後最多等多久（再加上路程的時間）
+    private let pressPatience: TimeInterval = 6
+    /// 已經在線上時，離碰得到 icon 的位置這麼近的地方都可以當起跳點
+    private let pressHopFromLine: CGFloat = 110
+
+    /// 火柴人從哪個方向碰 icon
+    enum PressKind {
+        /// 從下面跳起來用頭頂
+        case below
+        /// 從旁邊用腳踢
+        case side
+        /// 從上面跳下去踩
+        case above
+    }
+    /// 跳到最高點時腳離 icon 下緣多遠：差不多是身高，頭頂剛好碰到
+    private let pressBodyHeight: CGFloat = 62
 
     private(set) var mode: Mode = .sandbox
     /// 玩家的東西打中火柴人的次數
@@ -115,6 +158,14 @@ final class DeskWorld {
         case restOnLine(start: Date, hanging: Bool, phase: CGFloat)
         /// 腳下的東西不見了或被打中，掉回地面
         case drop(start: Date, height: CGFloat)
+        /// 走到玩家點的 icon 下方
+        case toIcon(slot: Int)
+        /// 過去碰 icon。from 是起跳的位置（x 和離地高度）。
+        case pressIcon(slot: Int, start: Date, from: CGPoint)
+        /// 碰完落回地面
+        case leaveIcon(start: Date, height: CGFloat, fromX: CGFloat, toX: CGFloat)
+        /// 碰完回到線上原本站的地方。from 是碰到 icon 時的位置。
+        case backToLine(start: Date, from: CGPoint, kind: PressKind)
     }
 
     /// 玩家的槍射出的子彈
@@ -178,6 +229,10 @@ final class DeskWorld {
         let item: UUID
         var route: LineMap.Trip
         var returning: Bool
+        /// 走完之後從終點去碰這一格的 icon
+        var press: Int?
+        /// 這條路線是為了去碰 icon 排的（包含先走回地面的路線），走得比平常快
+        var forPress = false
     }
     /// 在陡的線上，身體往線的旁邊偏多少（正值是右邊），才不會整個蓋在線上
     @ObservationIgnored private var lineSide: CGFloat = 0
@@ -210,6 +265,12 @@ final class DeskWorld {
             fingerDown = true
             liveStroke = []
             liveStrokeLength = 0
+            if panel != nil {
+                // 面板開著時，碰任何地方都是關閉，不畫也不抓
+                closePanel()
+                touch = .spent
+                return
+            }
             let onButton = layout.map { isOnButton(point, layout: $0) } ?? false
             let isOver = mode == .challenge && game.phase == .over
             // 時間暫停時只能畫，不能抓
@@ -311,12 +372,16 @@ final class DeskWorld {
                 } else {
                     clearArmedUntil = now.addingTimeInterval(3)
                 }
+            } else if let layout, let start = points.first, mode == .sandbox,
+                      layout.iconFrame(slot: Self.pressableSlot).contains(start) {
+                requestPress(Self.pressableSlot)
             } else {
                 // 只是點一下或按著不動：多看一會兒
                 watchFingerUntil = Date.now.addingTimeInterval(1.5)
             }
             return
         }
+        stats.recordStroke()
         if isPaused {
             // 先留著，暫停結束時一起變成物件
             addPauseStroke(points)
@@ -429,6 +494,141 @@ final class DeskWorld {
         liveStrokeLength = 0
         if case .grabbing(let id) = touch { release(id, thrown: false) }
         touch = .none
+    }
+
+    // MARK: 點 icon
+
+    /// 玩家點了 icon：火柴人過去按它，按到時面板打開
+    private func requestPress(_ slot: Int) {
+        guard panel == nil, pendingPress == nil else { return }
+        pendingPress = slot
+        pressDeadline = now.addingTimeInterval(pressPatience)
+        wanderTarget = nil
+        guard let layout else { return }
+        // 依它現在在哪裡決定怎麼過去。正在半空中或還沒站穩時不打斷，那個動作結束後再決定。
+        switch activity {
+        case .wander, .approach, .kick, .push, .toLine, .toIcon:
+            stickman.setAction(.none)
+            pressFromGround(slot)
+        case .onLine(let leg, let distance):
+            if let trip, let map = lineMap, trip.route.legs.indices.contains(leg),
+               case .along(let line, _, _) = trip.route.legs[leg], let node = map.node(line: line, distance: distance) {
+                pressFromLine(slot, node: node)
+            }
+        case .restOnLine:
+            if let trip { pressFromLine(slot, node: trip.route.end) }
+        case .onTop:
+            pressFromPerch(slot, range: layout.walkRange)
+        case .hopOn, .hopOff, .mountLine, .lineJump, .flinch, .drop, .pressIcon, .leaveIcon, .backToLine:
+            break
+        }
+    }
+
+    /// 火柴人在地面上：走到 icon 下方直接跳上去，不繞去走畫好的線
+    private func pressFromGround(_ slot: Int) {
+        trip = nil
+        lineSide = 0
+        activity = .toIcon(slot: slot)
+    }
+
+    /// 火柴人在線上：沿著線走到碰得到 icon 的地方；沒有這種地方就沿著線走回地面，再從地面跳
+    private func pressFromLine(_ slot: Int, node: Int) {
+        guard let layout, let map = lineMap else { return dropToGround(now: now) }
+        let frame = layout.iconFrame(slot: slot)
+        let item = trip?.item ?? map.lineID(of: node)
+        let here = CGPoint(x: stickman.x, y: stickman.elevation)
+        if let route = map.trip(from: node, toAny: launchTargets(map, icon: frame, groundY: layout.groundY,
+                                                                 maxHop: pressHopFromLine)) {
+            trip = LineTrip(item: map.lineID(of: route.end), route: route, returning: false, press: slot, forPress: true)
+            pressDeadline = now.addingTimeInterval(pressPatience + travelTime(route))
+        } else if pressTouch(from: here, icon: frame, groundY: layout.groundY).kind == .below,
+                  abs(here.x - frame.midX) <= 90 {
+            // 線上沒有站得住的起跳點（例如整條都是陡的），但 icon 就在上方不遠：直接跳上去，碰完落回地面
+            trip = nil
+            lineSide = 0
+            activity = .pressIcon(slot: slot, start: now, from: here)
+            return
+        } else if let down = map.tripDown(from: node) {
+            trip = LineTrip(item: item, route: down, returning: true, press: nil, forPress: true)
+            pressDeadline = now.addingTimeInterval(pressPatience + travelTime(down) + 4)
+        } else {
+            return dropToGround(now: now)
+        }
+        beginLeg(0, now: now, range: layout.walkRange)
+    }
+
+    /// 火柴人站在箱子上：離 icon 下方不遠就直接跳上去，否則先跳下箱子
+    private func pressFromPerch(_ slot: Int, range: ClosedRange<CGFloat>) {
+        guard let layout else { return }
+        let frame = layout.iconFrame(slot: slot)
+        let from = CGPoint(x: stickman.x, y: stickman.elevation)
+        if pressTouch(from: from, icon: frame, groundY: layout.groundY).kind == .below, abs(from.x - frame.midX) <= 90 {
+            activity = .pressIcon(slot: slot, start: now, from: from)
+        } else {
+            let direction: CGFloat = frame.midX >= from.x ? 1 : -1
+            stickman.face(direction: direction)
+            activity = .hopOff(start: now, fromX: from.x,
+                               toX: min(max(from.x + direction * 36, range.lowerBound), range.upperBound),
+                               height: from.y)
+        }
+    }
+
+    /// 從 from（x 和離地高度）出發去碰 icon 時，碰到的那一刻腳在哪裡、從哪個方向碰。
+    /// 頭頂比 icon 下緣低就從下面頂，腳比 icon 上緣高就從上面踩，其他情況從旁邊踢。
+    private func pressTouch(from: CGPoint, icon frame: CGRect, groundY: CGFloat) -> (feet: CGPoint, kind: PressKind) {
+        let bottom = groundY - frame.maxY, top = groundY - frame.minY
+        if from.y + pressBodyHeight <= bottom + 12 {
+            return (CGPoint(x: min(max(from.x, frame.midX - 14), frame.midX + 14), y: bottom - pressBodyHeight), .below)
+        }
+        if from.y >= top - 8 {
+            return (CGPoint(x: min(max(from.x, frame.minX + 12), frame.maxX - 12), y: top), .above)
+        }
+        // 踢出去的腳大約在腳底上方 15 點、往前 24 點
+        let x = from.x < frame.midX ? frame.minX - 16 : frame.maxX + 16
+        return (CGPoint(x: x, y: min(max(from.y, bottom - 10), top - 22)), .side)
+    }
+
+    /// 線上可以用來碰 icon 的站立點，以及各自要多跳多遠（換算成路線的花費）
+    private func launchTargets(_ map: LineMap, icon frame: CGRect, groundY: CGFloat,
+                               maxHop: CGFloat) -> [(node: Int, extra: CGFloat)] {
+        // 站在 icon 裡面的點不算。剛好在上緣上方的點可以，那是從上面踩的位置。
+        let keepOut = frame.insetBy(dx: -6, dy: 0)
+        return map.perches.compactMap { perch in
+            guard !keepOut.contains(perch.point) else { return nil }
+            let from = CGPoint(x: perch.point.x, y: groundY - perch.point.y)
+            let feet = pressTouch(from: from, icon: frame, groundY: groundY).feet
+            let hop = hypot(feet.x - from.x, feet.y - from.y)
+            return hop <= maxHop ? (perch.node, 10 + 3 * hop) : nil
+        }
+    }
+
+    /// 走完一條路線大約要幾秒，用來決定面板最晚什麼時候直接打開
+    private func travelTime(_ route: LineMap.Trip) -> TimeInterval {
+        var seconds = Double(abs(stickman.x - route.groundPoint.x) / StickmanModel.walkSpeed)
+        for leg in route.legs {
+            switch leg {
+            case .along(_, let from, let to): seconds += Double(abs(to - from) / lineClimbSpeed)
+            case .jump: seconds += 0.6
+            }
+        }
+        return seconds
+    }
+
+    /// icon 被碰到：晃一下，面板打開
+    private func hitIcon(_ slot: Int) {
+        game.nudgeIcon(slot: slot)
+        openPanel(slot)
+    }
+
+    private func openPanel(_ slot: Int) {
+        pendingPress = nil
+        pressDeadline = .distantFuture
+        guard panel == nil else { return }
+        panel = IconPanel(slot: slot, opened: now)
+    }
+
+    private func closePanel() {
+        if panel?.closing == nil { panel?.closing = now }
     }
 
     /// point 是不是在模式切換、時間暫停或重畫按鈕上。按在按鈕上不會抓起旁邊的東西。
@@ -913,6 +1113,9 @@ final class DeskWorld {
         }
         mode = newMode
         items = []
+        panel = nil
+        pendingPress = nil
+        pressDeadline = .distantFuture
         clearArmedUntil = .distantPast
         shots = []
         blasts = []
@@ -958,7 +1161,8 @@ final class DeskWorld {
         switch activity {
         case .kick(let item, _, _), .push(let item, _), .hopOn(let item, _, _), .onTop(let item, _):
             return item == id
-        case .wander, .approach, .hopOff, .flinch, .toLine, .mountLine, .onLine, .lineJump, .restOnLine, .drop:
+        case .wander, .approach, .hopOff, .flinch, .toLine, .mountLine, .onLine, .lineJump, .restOnLine, .drop,
+             .toIcon, .pressIcon, .leaveIcon, .backToLine:
             return false
         }
     }
@@ -1028,10 +1232,21 @@ final class DeskWorld {
                 }
             }
             game.notices = []
+            // 一場打到結束時記一次場數和秒數。教學關不算。
+            if game.phase != .over {
+                gameCounted = false
+            } else if !gameCounted {
+                gameCounted = true
+                if !game.isTutorial { stats.recordGame(seconds: game.lastScore) }
+            }
             ringOpacity = 0
             stickman.finishFrame(dt: dt)
             return
         }
+
+        game.updateIdle(dt: dt)
+        if let closing = panel?.closing, now.timeIntervalSince(closing) >= IconPanel.closeTime { panel = nil }
+        if let slot = pendingPress, now > pressDeadline { openPanel(slot) }
 
         let isWatchingFinger = fingerDown || now < watchFingerUntil
         if isWatchingFinger { stickman.watch(fingerPoint) }
@@ -1049,7 +1264,16 @@ final class DeskWorld {
         switch activity {
         case .wander:
             stickman.setAction(.none)
-            if isWatchingFinger {
+            if let slot = pendingPress {
+                pressFromGround(slot)
+            } else if let panel, panel.closing == nil, let layout {
+                // 面板開著：站著看它
+                let frame = layout.panelFrame
+                stickman.face(toward: frame.midX)
+                stickman.watch(CGPoint(x: frame.midX, y: frame.midY))
+                wanderTarget = nil
+                restUntil = max(restUntil, now.addingTimeInterval(0.6))
+            } else if isWatchingFinger {
                 stickman.face(toward: fingerPoint.x)
                 wanderTarget = nil
                 restUntil = max(restUntil, now.addingTimeInterval(0.4))
@@ -1151,6 +1375,7 @@ final class DeskWorld {
         case .onTop(let id, let start):
             guard let index = items.firstIndex(where: { $0.id == id }) else { return dropToGround(now: now) }
             let item = items[index]
+            if let slot = pendingPress { return pressFromPerch(slot, range: range) }
             let elapsed = now.timeIntervalSince(start)
             stickman.setAction(.cheer(time: CGFloat(elapsed)))
             if isWatchingFinger { stickman.face(toward: fingerPoint.x) }
@@ -1221,11 +1446,15 @@ final class DeskWorld {
             guard let trip, let map = lineMap, let groundY = layout?.groundY, trip.route.legs.indices.contains(leg),
                   case .along(let line, _, let target) = trip.route.legs[leg], map.paths.indices.contains(line)
             else { return dropToGround(now: now) }
+            if let slot = pendingPress, !trip.forPress, let node = map.node(line: line, distance: distance) {
+                // 在線上時玩家點了 icon：從這裡改去碰它
+                return pressFromLine(slot, node: node)
+            }
             let path = map.paths[line]
             let steep = path.steepness(at: distance)
             let heading: CGFloat = target >= distance ? 1 : -1
             if !isWatchingFinger {
-                let speed = lerp(lineWalkSpeed, lineClimbSpeed, steep)
+                let speed = lerp(lineWalkSpeed, lineClimbSpeed, steep) * (trip.forPress ? 1.5 : 1)
                 let step = speed * dt
                 distance = abs(target - distance) <= step ? target : distance + heading * step
                 if steep < 0.5 { stickman.stride(speed: speed, dt: dt) }
@@ -1267,6 +1496,17 @@ final class DeskWorld {
         case .restOnLine(let start, let hanging, let phase):
             guard let current = trip, let map = lineMap, items.contains(where: { $0.id == current.item })
             else { return dropToGround(now: now) }
+            if let slot = pendingPress, !current.forPress {
+                return pressFromLine(slot, node: current.route.end)
+            }
+            if let panel, panel.closing == nil, let layout, !hanging {
+                // 面板開著：站在線上看它，關掉之後才下去
+                stickman.setAction(.none)
+                stickman.face(toward: layout.panelFrame.midX)
+                stickman.watch(CGPoint(x: layout.panelFrame.midX, y: layout.panelFrame.midY))
+                activity = .restOnLine(start: now.addingTimeInterval(-1.4), hanging: false, phase: phase)
+                return
+            }
             let elapsed = now.timeIntervalSince(start)
             if hanging {
                 // 停在陡的地方：抓著線不動
@@ -1283,6 +1523,103 @@ final class DeskWorld {
                 guard let down = map.tripDown(from: current.route.end) else { return dropToGround(now: now) }
                 trip = LineTrip(item: current.item, route: down, returning: true)
                 beginLeg(0, now: now, range: range)
+            }
+
+        case .toIcon(let slot):
+            stickman.setAction(.none)
+            guard pendingPress == slot, let layout else { return finish(now: now) }
+            let frame = layout.iconFrame(slot: slot)
+            let standX = min(max(frame.midX, range.lowerBound), range.upperBound)
+            if abs(stickman.x - standX) <= pressRunUp
+                || stickman.walk(toward: standX, speed: StickmanModel.walkSpeed * 1.8, dt: dt) {
+                stickman.face(toward: frame.midX)
+                activity = .pressIcon(slot: slot, start: now, from: CGPoint(x: stickman.x, y: stickman.elevation))
+            }
+
+        case .pressIcon(let slot, let start, let from):
+            guard let layout else { return dropToGround(now: now) }
+            let frame = layout.iconFrame(slot: slot)
+            let touch = pressTouch(from: from, icon: frame, groundY: layout.groundY)
+            let distance = hypot(touch.feet.x - from.x, touch.feet.y - from.y)
+            // 踢的動作要有時間抬腳，所以從旁邊踢至少 0.27 秒
+            let duration = max(touch.kind == .side ? 0.27 : 0, 0.16 + Double(distance) / 620)
+            let progress = CGFloat(now.timeIntervalSince(start) / duration)
+            if abs(frame.midX - stickman.x) > 2 { stickman.face(toward: frame.midX) }
+            if progress < 1 {
+                let eased = smoothstep(0, 1, progress)
+                let arc = min(18, distance * 0.3) * sin(progress * .pi)
+                switch touch.kind {
+                case .below:
+                    // 往上頂：越接近最高點越慢
+                    stickman.setAction(.jump(progress: progress * 0.5))
+                    stickman.place(x: lerp(from.x, touch.feet.x, progress),
+                                   elevation: max(0, lerp(from.y, touch.feet.y, 1 - (1 - progress) * (1 - progress))))
+                case .side:
+                    // 邊過去邊抬腳，到的那一刻剛好踢到
+                    stickman.setAction(.kick(progress: 0.45 * progress))
+                    stickman.place(x: lerp(from.x, touch.feet.x, eased),
+                                   elevation: max(0, lerp(from.y, touch.feet.y, eased) + arc))
+                case .above:
+                    stickman.setAction(.jump(progress: progress))
+                    stickman.place(x: lerp(from.x, touch.feet.x, eased),
+                                   elevation: max(0, lerp(from.y, touch.feet.y, eased) + arc))
+                }
+                return
+            }
+            stickman.place(x: touch.feet.x, elevation: max(0, touch.feet.y))
+            hitIcon(slot)
+            if trip?.press != nil {
+                activity = .backToLine(start: now, from: touch.feet, kind: touch.kind)
+            } else {
+                activity = .leaveIcon(start: now, height: max(0, touch.feet.y), fromX: touch.feet.x,
+                                      toX: min(max(touch.feet.x, range.lowerBound), range.upperBound))
+            }
+
+        case .backToLine(let start, let from, let kind):
+            guard let current = trip, let map = lineMap, let groundY = layout?.groundY,
+                  items.contains(where: { $0.id == current.item }) else { return dropToGround(now: now) }
+            let home = map.point(of: current.route.end)
+            let to = CGPoint(x: home.x, y: max(0, groundY - home.y))
+            let distance = hypot(to.x - from.x, to.y - from.y)
+            let duration = max(kind == .side ? 0.33 : 0.12, 0.16 + Double(distance) / 620)
+            // 從下面頂完，在最高點停一下才落回去
+            let elapsed = now.timeIntervalSince(start) - (kind == .below ? 0.1 : 0)
+            let progress = CGFloat(max(0, elapsed) / duration)
+            if progress < 1 {
+                let eased = smoothstep(0, 1, progress)
+                switch kind {
+                case .below:
+                    stickman.setAction(.jump(progress: 0.5 + 0.5 * progress))
+                    stickman.place(x: lerp(from.x, to.x, progress), elevation: lerp(from.y, to.y, progress * progress))
+                case .side:
+                    stickman.setAction(.kick(progress: 0.45 + 0.55 * progress))
+                    stickman.place(x: lerp(from.x, to.x, eased),
+                                   elevation: lerp(from.y, to.y, eased) + min(18, distance * 0.3) * sin(progress * .pi))
+                case .above:
+                    stickman.setAction(.jump(progress: progress))
+                    stickman.place(x: lerp(from.x, to.x, eased),
+                                   elevation: lerp(from.y, to.y, eased) + min(18, distance * 0.3) * sin(progress * .pi))
+                }
+            } else {
+                // 回到線上：這條路線到這裡結束，之後照平常的方式走下去
+                stickman.place(x: to.x, elevation: to.y)
+                trip?.press = nil
+                trip?.forPress = false
+                activity = .restOnLine(start: now, hanging: false, phase: 0)
+            }
+
+        case .leaveIcon(let start, let height, let fromX, let toX):
+            // 在最高點停一下再往下掉
+            let elapsed = max(0, CGFloat(now.timeIntervalSince(start)) - 0.12)
+            let gravity: CGFloat = 620
+            let remaining = height - gravity * elapsed * elapsed
+            if remaining > 0 {
+                let part = elapsed / max(sqrt(height / gravity), 0.01)
+                stickman.setAction(.jump(progress: 0.5 + 0.5 * min(1, part)))
+                stickman.place(x: lerp(fromX, toX, smoothstep(0, 1, part)), elevation: remaining)
+            } else {
+                stickman.place(x: toX)
+                finish(now: now, rest: 0.4)
             }
 
         case .drop(let start, let height):
@@ -1344,6 +1681,10 @@ final class DeskWorld {
                 activity = .lineJump(leg: leg, start: now,
                                      from: CGPoint(x: stickman.x, y: groundY - stickman.elevation))
             }
+        } else if let slot = trip.press {
+            // 走到離 icon 最近的地方了：從這裡去碰它
+            lineSide = 0
+            activity = .pressIcon(slot: slot, start: now, from: CGPoint(x: stickman.x, y: stickman.elevation))
         } else if !trip.returning {
             activity = .restOnLine(start: now, hanging: hanging, phase: phase)
         } else {
