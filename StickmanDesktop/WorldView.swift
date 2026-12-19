@@ -14,6 +14,7 @@ struct WorldView: View {
                 if world.mode == .challenge { drawHints(in: &context) }
                 drawItems(in: &context, held: false)
                 drawStickman(in: &context)
+                if world.mode == .challenge { drawShield(in: &context) }
                 // 拿在手上的劍畫在火柴人前面
                 drawItems(in: &context, held: true)
                 if world.mode == .challenge { drawBattle(in: &context) }
@@ -132,6 +133,28 @@ struct WorldView: View {
     }
 
     // MARK: 對抗模式
+
+    /// 免疫時間內火柴人身上的護盾：包住頭、身體和腳的橢圓。
+    /// 最後 0.4 秒逐漸消失；打在護盾上的那一下會變亮。
+    private func drawShield(in context: inout GraphicsContext) {
+        let game = world.game
+        let amount = game.shield
+        guard amount > 0 else { return }
+        let skeleton = world.stickman.skeleton(groundY: layout.groundY)
+        let radius = StickmanSkeleton.headRadius
+        let points = [skeleton.hip, skeleton.neck, skeleton.frontKnee, skeleton.backKnee,
+                      skeleton.frontFoot, skeleton.backFoot,
+                      CGPoint(x: skeleton.head.x - radius, y: skeleton.head.y - radius),
+                      CGPoint(x: skeleton.head.x + radius, y: skeleton.head.y + radius)]
+        let frame = StrokeClassifier.boundingBox(points).insetBy(dx: -13, dy: -9)
+        let fade = min(1, amount * ChallengeGame.knockImmunity / 0.4)
+        let flash = game.shieldFlash
+        let colour = Color(hex: 0x3F8FE0)
+        let bubble = Path(ellipseIn: frame)
+        context.fill(bubble, with: .color(colour.opacity((0.1 + 0.25 * flash) * fade)))
+        context.stroke(bubble, with: .color(colour.opacity((0.55 + 0.45 * flash) * fade)),
+                       lineWidth: 2.5 + 1.5 * flash)
+    }
 
     /// 教學時的進攻預告：劍的目標和路線、槍會掃過的範圍
     private func drawHints(in context: inout GraphicsContext) {

@@ -55,7 +55,11 @@ struct Fragment {
 /// - 圓和方框會落下，砸中火柴人會打斷這次進攻。
 /// - 方框畫的時候框住火柴人，會把它困住 2 秒。
 ///
-/// 激烈程度（intensity，0...1）主要隨時間上升，被擋的時候再多一點。它只影響火柴人的速度。
+/// 難度隨時間上升：每撐過 levelInterval 秒升一級，每一級火柴人的動作更快、跳得更高。
+/// 被玩家擋下或打中會累積怒氣，怒氣也讓它暫時變快。
+/// 激烈程度（intensity，0...1）是等級和怒氣合起來的值，只用來決定它的表情。
+///
+/// 火柴人被打中後有一段固定的免疫時間，這段時間玩家的武器對它無效，畫面上它身上會有一層護盾。
 @Observable
 final class ChallengeGame {
     enum Phase { case idle, playing, over }
@@ -95,6 +99,10 @@ final class ChallengeGame {
     private(set) var attackCount = 0
     /// 還能用幾次時間暫停。開局 1 次，之後每撐過 chargeInterval 秒多 1 次。
     private(set) var pauseCharges = 1
+    /// 目前的等級，從 0 開始
+    private(set) var level = 0
+    /// 免疫時間內被打到時為 1，之後逐漸回到 0，畫面用它讓護盾閃一下
+    private(set) var shieldFlash: CGFloat = 0
 
     // 進攻的預告。畫面只在教學時（isTutorialAttack）畫出來。
     /// 拿劍時要砍的 icon
@@ -115,12 +123,17 @@ final class ChallengeGame {
     private let inkCapacity: CGFloat = 900
     /// 每秒回充的墨水比例
     private let inkRecharge: CGFloat = 0.04
-    /// 激烈程度為 0 時的跑步速度（點/秒）
+    /// 第 0 級、沒有怒氣時的跑步速度（點/秒）
     private let runSpeed: CGFloat = 90
-    /// 激烈程度為 1 時所有動作快幾倍
+    /// 怒氣全滿時所有動作再快多少：加上（這個值 − 1）倍
     private let maxSpeedBoost: CGFloat = 1.5
-    /// 時間帶來的激烈程度要幾秒才到上限 0.7
-    private let rampTime: CGFloat = 120
+    /// 每撐過幾秒升一級
+    private let levelInterval: CGFloat = 60
+    /// 每升一級，所有動作再快多少（倍率直接相加，沒有上限，所以再好的玩家最後也會輸）
+    private let speedPerLevel: CGFloat = 0.7
+    /// 每升一級，第一跳和每次蹬牆多上升幾點。加到 maxJumpLevel 級為止。
+    private let jumpPerLevel: CGFloat = 24
+    private let maxJumpLevel = 5
     /// 進攻前停下來預告的秒數。不會隨速度縮短。
     private let windUpTime: CGFloat = 1.0
     /// 某種武器第一次出現、畫面上有說明文字時，預告停久一點讓玩家看完
@@ -135,12 +148,8 @@ final class ChallengeGame {
     private let fallGravity: CGFloat = 1400
     /// 被方框困住的秒數
     private let trapDuration: CGFloat = 2
-    /// 被玩家打中後，幾秒內不會再被打斷。這是開局時的值。
-    private let knockImmunity: CGFloat = 2.5
-    /// 免疫時間在 rampTime 秒內逐漸增加這麼多秒；之後每 immunityCreep 秒再多 1 秒。
-    /// 沒有這個的話，一直打它就能讓它永遠完成不了一次進攻。
-    private let immunityGrowth: CGFloat = 2
-    private let immunityCreep: CGFloat = 30
+    /// 被玩家打中後，幾秒內不會再被打斷。固定不變，畫面上用護盾表示。
+    static let knockImmunity: CGFloat = 2.5
     /// 空手踢一下相當於幾發子彈
     private let kickDamage = 2
     /// 玩家的武器在地上放多久之後，拿著原本武器的火柴人才會考慮去換
@@ -279,6 +288,8 @@ final class ChallengeGame {
         attackCount = 0
         weaponStreak = 0
         knockCooldown = 0
+        level = 0
+        shieldFlash = 0
         stunOnLanding = 0.8
         pauseCharges = 1
         chargesEarned = 0
@@ -385,7 +396,12 @@ final class ChallengeGame {
     ///   - stun: 在地上暈幾秒。進階武器比較久。
     ///   - force: true 時不管免疫時間，暈眩或掉落中也有效（炸彈）。被方框困住時仍然無效。
     func knock(direction: CGFloat, groundY: CGFloat, stun: CGFloat = 1.0, force: Bool = false) -> Bool {
-        guard phase == .playing, force || knockCooldown <= 0 else { return false }
+        guard phase == .playing else { return false }
+        guard force || knockCooldown <= 0 else {
+            // 打在護盾上
+            shieldFlash = 1
+            return false
+        }
         switch condition {
         case .moving, .hitting:
             break
@@ -410,8 +426,7 @@ final class ChallengeGame {
             condition = .falling(velocity: CGVector(dx: direction * 90, dy: -60))
             stunOnLanding = max(0.8, stun - 0.2)
         }
-        knockCooldown = knockImmunity + immunityGrowth * min(elapsed, rampTime) / rampTime
-            + max(0, elapsed - rampTime) / immunityCreep
+        knockCooldown = Self.knockImmunity
         pendingDrop = direction
         logger.info("knocked")
         return true
@@ -421,6 +436,11 @@ final class ChallengeGame {
     func suppress(_ seconds: CGFloat) {
         guard phase == .playing, case .stunned(let remaining) = condition else { return }
         condition = .stunned(remaining: max(remaining, min(remaining + seconds, 1.5)))
+    }
+
+    /// 免疫時間還剩多少，0...1。大於 0 時畫面要畫護盾。
+    var shield: CGFloat {
+        phase == .playing ? max(0, min(1, knockCooldown / Self.knockImmunity)) : 0
     }
 
     private var bodyCenter: CGPoint { CGPoint(x: feet.x, y: feet.y - 32) }
@@ -443,9 +463,13 @@ final class ChallengeGame {
             elapsed += dt
             ink = min(1, ink + inkRecharge * dt)
             rage = max(0, rage - rageDecay * dt)
-            intensity = min(1, rage + min(0.7, 0.7 * elapsed / rampTime))
-            // 2 分鐘之後每多一分鐘再快 10%，所以再好的玩家最後也會輸
-            let speed = 1 + (maxSpeedBoost - 1) * intensity + max(0, elapsed - rampTime) / 600
+            let reached = Int(elapsed / levelInterval)
+            if reached != level {
+                level = reached
+                logger.info("level \(self.level)")
+            }
+            intensity = min(1, rage + min(0.7, 0.2 * CGFloat(level)))
+            let speed = 1 + speedPerLevel * CGFloat(level) + (maxSpeedBoost - 1) * rage
 
             let earned = Int(elapsed / chargeInterval)
             if earned > chargesEarned {
@@ -870,13 +894,15 @@ final class ChallengeGame {
         // 砍的位置：icon 靠牆那一側的外緣，身體中心和 icon 中心同高
         let strike = CGPoint(x: frame.midX - outward * (frame.width / 2 + 4), y: frame.midY + 32)
 
-        // 牆上的落點：第一跳 105 點高，之後每次蹬牆上升 wallStep，最後一個落點比砍的位置高 40 點
+        // 牆上的落點：第一跳 105 點高，之後每次蹬牆上升 wallStep，最後一個落點比砍的位置高 40 點。
+        // 等級越高跳得越高，所以蹬牆的次數越少。
+        let boost = jumpPerLevel * CGFloat(min(level, maxJumpLevel))
         let topY = strike.y - 40
         var heights: [CGFloat] = []
-        var y = ground - 105
+        var y = ground - 105 - boost
         while y > topY + 20 {
             heights.append(y)
-            y -= wallStep
+            y -= wallStep + boost
         }
         heights.append(topY)
 
@@ -1080,6 +1106,7 @@ final class ChallengeGame {
     /// 碎片、icon 晃動、槍口火光這些不影響規則的效果
     private func stepEffects(dt: CGFloat) {
         muzzleFlash = max(0, muzzleFlash - dt)
+        shieldFlash = max(0, shieldFlash - 5 * dt)
         if !fragments.isEmpty {
             for index in fragments.indices {
                 fragments[index].velocity.dy += 700 * dt
