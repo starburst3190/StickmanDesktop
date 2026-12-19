@@ -25,6 +25,7 @@ struct DesktopView: View {
                               shake: world.inkOutCount)
                 PageDotsView(layout: layout, mode: world.mode)
                 PauseView(layout: layout, world: world)
+                ClearButtonView(layout: layout, world: world)
                 WorldView(world: world, layout: layout)
                 if !world.isPaused { HintView(layout: layout, game: world.game) }
                 GameOverView(layout: layout, game: world.game)
@@ -44,7 +45,10 @@ struct DesktopView: View {
             if !touching { world.fingerLifted() }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { world.fingerCancelled() }
+            if phase != .active {
+                world.fingerCancelled()
+                world.saveSandbox()
+            }
         }
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)

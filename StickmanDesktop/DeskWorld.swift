@@ -22,10 +22,13 @@ struct Blast: Identifiable {
 ///
 /// 火柴人的行為：
 /// - 手指按著時停下來看手指（正在揮、踢、跳的動作會先做完）。
-/// - 有還沒玩過的物件時，走過去使用最新的那一個。
-/// - 其他時候在 dock 上隨機走動。
+/// - 有還沒玩過的物件時，走過去使用最新的那一個：踢球、推箱子、爬到線上。
+/// - 其他時候在 dock 上隨機走動，偶爾回去玩已經玩過的東西。
 ///
-/// 手指落在已經畫好的物件上是抓起來：物件跟著手指移動，放開時照當時的速度丟出去。
+/// 沙盒裡畫的東西都留著，關掉 App 再打開也還在，直到玩家按「清空」。
+/// 封口的圓和方框變成球和箱子，其他筆畫留在畫的位置。
+///
+/// 手指落在球、箱子或武器上是抓起來：物件跟著手指移動，放開時照當時的速度丟出去。
 /// 物件移動得夠快時碰到火柴人，會把它打退。
 ///
 /// 對抗模式下火柴人改由 ChallengeGame 控制，畫出來的筆畫變成擋板。
@@ -39,10 +42,15 @@ final class DeskWorld {
     let stickman = StickmanModel()
     let game: ChallengeGame
 
-    /// - Parameter tips: 哪些說明已經出現過的紀錄。測試時換成只留在記憶體的版本。
-    init(tips: TipStore = TipStore()) {
+    /// - Parameters:
+    ///   - tips: 哪些說明已經出現過的紀錄。測試時換成只留在記憶體的版本。
+    ///   - sandbox: 沙盒的存檔。
+    init(tips: TipStore = TipStore(), sandbox: SandboxStore = SandboxStore()) {
         game = ChallengeGame(tips: tips)
+        sandboxStore = sandbox
     }
+
+    private let sandboxStore: SandboxStore
 
     private(set) var mode: Mode = .sandbox
     /// 玩家的東西打中火柴人的次數
@@ -75,15 +83,19 @@ final class DeskWorld {
 
     var isPaused: Bool { pauseSecondsLeft != nil }
 
-    /// 桌面上最多保留幾個物件，超過時移除最舊的
-    private let maxItems = 5
+    /// 沙盒裡最多留幾樣東西。滿了就不能再畫，要先清空。
+    private let maxDrawings = 60
     /// 一顆球最多踢幾次
     private let maxKicks = 4
+    /// 在線上走和爬的速度（點/秒）
+    private let lineWalkSpeed: CGFloat = 44
+    private let lineClimbSpeed: CGFloat = 28
+    /// 走到下一個地方之前，改成回去玩舊東西的機率
+    private let revisitChance = 0.35
 
     private enum Activity {
         case wander
         case approach(item: UUID)
-        case swing(start: Date)
         case kick(item: UUID, start: Date, didHit: Bool)
         case push(item: UUID, start: Date)
         case hopOn(item: UUID, start: Date, fromX: CGFloat)
@@ -91,6 +103,18 @@ final class DeskWorld {
         case hopOff(start: Date, fromX: CGFloat, toX: CGFloat, height: CGFloat)
         /// 被玩家的東西打中，縮一下再站起來
         case flinch(start: Date)
+        /// 走到路線和地面相接的地方
+        case toLine(item: UUID)
+        /// 從地面跳到線上
+        case mountLine(start: Date, fromX: CGFloat)
+        /// 沿著線走路線的第 leg 段。distance 是沿著那條線的位置。
+        case onLine(leg: Int, distance: CGFloat)
+        /// 路線的第 leg 段是跳：從一條線跳到另一條線
+        case lineJump(leg: Int, start: Date, from: CGPoint)
+        /// 到了目的地，停一下。hanging 表示停在陡的地方，抓著線。
+        case restOnLine(start: Date, hanging: Bool, phase: CGFloat)
+        /// 腳下的東西不見了或被打中，掉回地面
+        case drop(start: Date, height: CGFloat)
     }
 
     /// 玩家的槍射出的子彈
@@ -138,6 +162,25 @@ final class DeskWorld {
     /// 墨水用完，這一筆不能再延長
     private var strokeCutOff = false
     private var touch: Touch = .none
+    /// 在對抗模式時，沙盒裡的東西先放在這裡，回沙盒時放回去
+    @ObservationIgnored private var sandboxStash: [DeskItem] = []
+    /// 「清空」按了第一下，在這個時間之前再按一下才會清掉
+    private var clearArmedUntil: Date = .distantPast
+    /// 所有固定的線連成的路線圖。線有增減時重算。
+    @ObservationIgnored private var lineMap: LineMap?
+    /// 從地面走得到的線
+    @ObservationIgnored private var reachableLines: Set<UUID> = []
+    /// 火柴人正在走的路線
+    @ObservationIgnored private var trip: LineTrip?
+
+    /// 正在走的路線：去 item 那條線，或從那裡回地面
+    private struct LineTrip {
+        let item: UUID
+        var route: LineMap.Trip
+        var returning: Bool
+    }
+    /// 在陡的線上，身體往線的旁邊偏多少（正值是右邊），才不會整個蓋在線上
+    @ObservationIgnored private var lineSide: CGFloat = 0
     /// 還沒顯示的通知
     @ObservationIgnored private var bannerQueue: [String] = []
     /// 這一局已經用通知說過「墨水用盡」。之後只靠電池的漣漪提示。
@@ -260,6 +303,14 @@ final class DeskWorld {
                     }
                     beginGame(layout: layout)
                 }
+            } else if let layout, let start = points.first, hasDrawings,
+                      layout.clearButtonFrame.contains(start) {
+                // 清空要按兩下，避免不小心碰到就全部不見
+                if isClearArmed {
+                    clearSandbox()
+                } else {
+                    clearArmedUntil = now.addingTimeInterval(3)
+                }
             } else {
                 // 只是點一下或按著不動：多看一會兒
                 watchFingerUntil = Date.now.addingTimeInterval(1.5)
@@ -279,13 +330,96 @@ final class DeskWorld {
             }
             return
         }
-        if let item = DeskItem(points: points, kind: StrokeClassifier.classify(points)) {
-            add(item)
-            watchFingerUntil = Date.now.addingTimeInterval(0.4)
-        } else {
-            fadingStrokes.append(FadingStroke(points: points, start: .now))
-            watchFingerUntil = Date.now.addingTimeInterval(1.0)
+        addSandboxStroke(points)
+    }
+
+    // MARK: 沙盒
+
+    /// 沙盒裡有畫東西（「清空」按鈕要不要出現）
+    var hasDrawings: Bool { mode == .sandbox && !items.isEmpty }
+    /// 「清空」已經按了第一下，正在等第二下
+    var isClearArmed: Bool { now < clearArmedUntil }
+
+    /// 沙盒裡畫完一筆：封口的圓和方框變成球和箱子，其他筆畫留在畫的位置
+    private func addSandboxStroke(_ points: [CGPoint]) {
+        guard items.count < maxDrawings else {
+            fadingStrokes.append(FadingStroke(points: points, start: now))
+            showBanner("畫滿了，按「清空」可以重新開始")
+            return
         }
+        let kind = StrokeClassifier.classify(points)
+        let item: DeskItem?
+        switch kind {
+        case .circle, .box:
+            item = DeskItem(points: points, kind: kind)
+        case .shortLine, .longHorizontal, .longVertical, .lShape, .unknown:
+            item = DeskItem(fixedLine: points)
+        }
+        guard var item else {
+            fadingStrokes.append(FadingStroke(points: points, start: now))
+            return
+        }
+        items.append(item)
+        // 新的線可能讓原本上不去的線變得上得去
+        if case .ink = item.shape { rebuildLineMap(markNew: true) }
+        watchFingerUntil = now.addingTimeInterval(0.4)
+        saveSandbox()
+    }
+
+    /// 清掉沙盒裡所有的東西，筆跡在原地淡出
+    private func clearSandbox() {
+        for item in items { fade(item) }
+        items = []
+        rebuildLineMap(markNew: false)
+        clearArmedUntil = .distantPast
+        dropToGround(now: now)
+        saveSandbox()
+    }
+
+    /// 用現在所有固定的線重算路線圖。
+    /// - Parameter markNew: true 時把剛變得上得去的線當成還沒玩過，火柴人會走過去爬
+    private func rebuildLineMap(markNew: Bool) {
+        guard let layout else { return }
+        var lines: [(id: UUID, points: [CGPoint])] = []
+        for item in items {
+            if case .ink = item.shape { lines.append((item.id, item.worldPoints)) }
+        }
+        let map = LineMap(lines: lines, groundY: layout.groundY, floor: layout.walkRange)
+        let reachable = map.reachable
+        if markNew {
+            for index in items.indices where reachable.contains(items[index].id) && !reachableLines.contains(items[index].id) {
+                items[index].isDone = false
+            }
+        }
+        lineMap = map
+        reachableLines = reachable
+    }
+
+    /// 火柴人不在地面上時讓它掉下來，在地面上就回到隨機走動。
+    /// 腳下的東西不見了或被打中時呼叫，不要直接把它放回地面。
+    private func dropToGround(now: Date) {
+        lineSide = 0
+        trip = nil
+        wanderTarget = nil
+        if stickman.elevation > 4 {
+            activity = .drop(start: now, height: stickman.elevation)
+        } else {
+            finish(now: now)
+        }
+    }
+
+    /// 把沙盒裡的東西存起來。畫了一筆、清空、離開沙盒、App 進背景時呼叫。
+    func saveSandbox() {
+        // 還沒讀過存檔就不寫，否則會把存檔蓋成空的
+        guard isPlaced, let layout else { return }
+        let source = mode == .sandbox ? items : sandboxStash
+        sandboxStore.save(source.compactMap { SandboxStore.Record($0) }, size: layout.size)
+    }
+
+    /// App 打開時把上次留下的東西放回來
+    private func restoreSandbox(layout: DeskLayout) {
+        items = sandboxStore.load(size: layout.size).compactMap(\.item)
+        rebuildLineMap(markNew: false)
     }
 
     /// 觸控被系統取消（例如 App 進入背景）：丟掉畫到一半的筆畫
@@ -300,7 +434,7 @@ final class DeskWorld {
     /// point 是不是在模式切換、時間暫停或重畫按鈕上。按在按鈕上不會抓起旁邊的東西。
     private func isOnButton(_ point: CGPoint, layout: DeskLayout) -> Bool {
         if layout.pageDotsFrame.contains(point) { return true }
-        guard mode == .challenge else { return false }
+        guard mode == .challenge else { return hasDrawings && layout.clearButtonFrame.contains(point) }
         return layout.pauseButtonFrame.contains(point) || (isPaused && layout.redrawButtonFrame.contains(point))
     }
 
@@ -423,6 +557,8 @@ final class DeskWorld {
         for index in items.indices {
             let item = items[index]
             guard item.holder == .none, item.id != game.trapBoxID else { continue }
+            // 沙盒裡固定的線抓不起來，按在上面是畫新的一筆
+            if mode == .sandbox, case .ink = item.shape { continue }
             var distance = item.worldStrokes.flatMap(\.points)
                 .map { hypot($0.x - point.x, $0.y - point.y) }
                 .min() ?? .infinity
@@ -447,8 +583,8 @@ final class DeskWorld {
         items[index].cooldown = max(items[index].cooldown, 0.3)
         touch = .grabbing(item.id)
         heldTrail = []
-        // 火柴人正在踢、推或站在上面的東西被拿走：它停下原本的動作
-        if isInUse(item.id) { finish(now: now) }
+        // 火柴人正在踢、推或站在上面的東西被拿走：它停下原本的動作，站在上面的話會掉下來
+        if isInUse(item.id) { dropToGround(now: now) }
         logger.info("grab \(String(describing: item.shape), privacy: .public)")
     }
 
@@ -735,12 +871,13 @@ final class DeskWorld {
             return game.knock(direction: direction, groundY: layout.groundY, stun: stun, force: force)
         case .sandbox:
             if case .flinch = activity { return false }
-            // 手上的劍掉下來，被往後推一小步
-            if let held = items.firstIndex(where: { $0.holder == .stickman }) {
-                items[held].holder = .none
-                items[held].isResting = false
+            if case .drop = activity { return false }
+            if stickman.elevation > 4 {
+                // 在線上或箱子上被打中：掉下來
+                dropToGround(now: now)
+                return true
             }
-            stickman.isHoldingSword = false
+            // 被往後推一小步
             let range = layout.walkRange
             stickman.place(x: min(max(stickman.x + direction * 14, range.lowerBound), range.upperBound))
             stickman.face(direction: -direction)
@@ -769,8 +906,14 @@ final class DeskWorld {
     /// 切換模式：清掉桌面上的物件，火柴人回到 dock 上
     func setMode(_ newMode: Mode, layout: DeskLayout) {
         guard newMode != mode else { return }
+        if mode == .sandbox {
+            // 沙盒裡的東西先收起來，回來時原樣放回去
+            saveSandbox()
+            sandboxStash = items
+        }
         mode = newMode
         items = []
+        clearArmedUntil = .distantPast
         shots = []
         blasts = []
         fadingStrokes = []
@@ -780,6 +923,8 @@ final class DeskWorld {
         stickman.setAction(.none)
         activity = .wander
         wanderTarget = nil
+        lineSide = 0
+        trip = nil
         let range = layout.walkRange
         let x = min(max(stickman.x, range.lowerBound), range.upperBound)
         stickman.place(x: x)
@@ -788,6 +933,8 @@ final class DeskWorld {
             beginGame(layout: layout)
         case .sandbox:
             game.stop()
+            items = sandboxStash
+            sandboxStash = []
             stickman.anger = 0
             restUntil = Date.now.addingTimeInterval(0.6)
         }
@@ -807,21 +954,11 @@ final class DeskWorld {
         }
     }
 
-    private func add(_ item: DeskItem) {
-        items.append(item)
-        while items.count > maxItems {
-            // 先移除玩過的，再移除最舊的；正在用的不移除
-            let removable = items.indices.filter { items[$0].holder == .none && !isInUse(items[$0].id) && items[$0].id != item.id }
-            guard let index = removable.first(where: { items[$0].isDone }) ?? removable.first else { break }
-            items.remove(at: index)
-        }
-    }
-
     private func isInUse(_ id: UUID) -> Bool {
         switch activity {
         case .kick(let item, _, _), .push(let item, _), .hopOn(let item, _, _), .onTop(let item, _):
             return item == id
-        case .wander, .approach, .swing, .hopOff, .flinch:
+        case .wander, .approach, .hopOff, .flinch, .toLine, .mountLine, .onLine, .lineJump, .restOnLine, .drop:
             return false
         }
     }
@@ -839,6 +976,7 @@ final class DeskWorld {
         if !isPlaced {
             stickman.place(x: range.lowerBound + 36)
             isPlaced = true
+            restoreSandbox(layout: layout)
         }
 
         fadingStrokes.removeAll { now.timeIntervalSince($0.start) > FadingStroke.duration }
@@ -905,7 +1043,6 @@ final class DeskWorld {
         updateActivity(now: now, dt: dt, range: range, isWatchingFinger: isWatchingFinger)
 
         stickman.finishFrame(dt: dt)
-        attachHeldSword(groundY: layout.groundY)
     }
 
     private func updateActivity(now: Date, dt: CGFloat, range: ClosedRange<CGFloat>, isWatchingFinger: Bool) {
@@ -917,9 +1054,17 @@ final class DeskWorld {
                 wanderTarget = nil
                 restUntil = max(restUntil, now.addingTimeInterval(0.4))
             } else if let target = newestActionableItem() {
-                activity = .approach(item: target.id)
+                if case .ink = target.shape {
+                    activity = .toLine(item: target.id)
+                } else {
+                    activity = .approach(item: target.id)
+                }
             } else if now >= restUntil {
-                if wanderTarget == nil { wanderTarget = nextWanderTarget(in: range) }
+                if wanderTarget == nil {
+                    // 有時不亂走，回去玩已經玩過的東西
+                    if Double.random(in: 0..<1) < revisitChance, revisitSomething() { return }
+                    wanderTarget = nextWanderTarget(in: range)
+                }
                 if stickman.walk(toward: wanderTarget ?? stickman.x, dt: dt) {
                     wanderTarget = nil
                     restUntil = now.addingTimeInterval(.random(in: 1.0...2.8))
@@ -952,14 +1097,6 @@ final class DeskWorld {
             if stickman.walk(toward: standX, dt: dt) {
                 stickman.face(toward: item.position.x)
                 begin(item, now: now)
-            }
-
-        case .swing(let start):
-            let progress = CGFloat(now.timeIntervalSince(start) / 1.5)
-            if progress >= 1 {
-                finish(now: now, rest: 0.5)
-            } else {
-                stickman.setAction(.swing(progress: progress))
             }
 
         case .kick(let id, let start, let didHit):
@@ -1012,7 +1149,7 @@ final class DeskWorld {
             }
 
         case .onTop(let id, let start):
-            guard let index = items.firstIndex(where: { $0.id == id }) else { return finish(now: now) }
+            guard let index = items.firstIndex(where: { $0.id == id }) else { return dropToGround(now: now) }
             let item = items[index]
             let elapsed = now.timeIntervalSince(start)
             stickman.setAction(.cheer(time: CGFloat(elapsed)))
@@ -1037,6 +1174,133 @@ final class DeskWorld {
             stickman.setAction(elapsed < 0.25 ? .fall(time: elapsed) : .stunned)
             if elapsed > 1.0 { finish(now: now, rest: 0.4) }
 
+        case .toLine(let id):
+            stickman.setAction(.none)
+            if trip?.item != id, let route = lineMap?.tripUp(to: id) {
+                trip = LineTrip(item: id, route: route, returning: false)
+            }
+            guard let trip, trip.item == id, items.contains(where: { $0.id == id }) else {
+                // 上不去的線不再去找它
+                if let index = items.firstIndex(where: { $0.id == id }) { items[index].isDone = true }
+                self.trip = nil
+                return finish(now: now)
+            }
+            if isWatchingFinger {
+                stickman.face(toward: fingerPoint.x)
+                return
+            }
+            let entry = trip.route.groundPoint
+            let needsHop = trip.route.groundElevation > 8
+            // 要跳的話站在入口旁邊，不用跳就直接走到入口
+            let side: CGFloat = stickman.x <= entry.x ? -1 : 1
+            let standX = min(max(entry.x + (needsHop ? side * 14 : 0), range.lowerBound), range.upperBound)
+            if stickman.walk(toward: standX, dt: dt) {
+                stickman.face(toward: entry.x)
+                if needsHop {
+                    activity = .mountLine(start: now, fromX: stickman.x)
+                } else {
+                    beginLeg(0, now: now, range: range)
+                }
+            }
+
+        case .mountLine(let start, let fromX):
+            guard let trip else { return dropToGround(now: now) }
+            let entry = trip.route.groundPoint
+            let progress = CGFloat(now.timeIntervalSince(start) / 0.45)
+            if progress >= 1 {
+                stickman.place(x: entry.x, elevation: trip.route.groundElevation)
+                beginLeg(0, now: now, range: range)
+            } else {
+                let t = smoothstep(0, 1, progress)
+                stickman.setAction(.jump(progress: progress))
+                stickman.place(x: lerp(fromX, entry.x, t),
+                               elevation: lerp(0, trip.route.groundElevation, t) + 14 * sin(progress * .pi))
+            }
+
+        case .onLine(let leg, var distance):
+            guard let trip, let map = lineMap, let groundY = layout?.groundY, trip.route.legs.indices.contains(leg),
+                  case .along(let line, _, let target) = trip.route.legs[leg], map.paths.indices.contains(line)
+            else { return dropToGround(now: now) }
+            let path = map.paths[line]
+            let steep = path.steepness(at: distance)
+            let heading: CGFloat = target >= distance ? 1 : -1
+            if !isWatchingFinger {
+                let speed = lerp(lineWalkSpeed, lineClimbSpeed, steep)
+                let step = speed * dt
+                distance = abs(target - distance) <= step ? target : distance + heading * step
+                if steep < 0.5 { stickman.stride(speed: speed, dt: dt) }
+            }
+            // 線接近垂直時維持原本面對的方向
+            let direction = path.direction(at: distance)
+            if abs(direction.dx) > 0.3 { stickman.face(direction: direction.dx * heading) }
+            let phase = distance / 9
+            stickman.setAction(steep >= 0.5 ? .climb(phase: phase) : .none)
+            // 陡的地方身體站在線的後面；轉身時慢慢換到另一側，不要瞬間跳過去
+            lineSide += (-stickman.facing * steep * 11 - lineSide) * min(1, 8 * dt)
+            let point = path.point(at: distance)
+            stickman.place(x: point.x + lineSide, elevation: max(0, groundY - point.y))
+
+            if distance != target {
+                activity = .onLine(leg: leg, distance: distance)
+            } else {
+                beginLeg(leg + 1, now: now, range: range, hanging: steep >= 0.5, phase: phase)
+            }
+
+        case .lineJump(let leg, let start, let from):
+            guard let trip, let groundY = layout?.groundY, trip.route.legs.indices.contains(leg),
+                  case .jump(_, let to) = trip.route.legs[leg] else { return dropToGround(now: now) }
+            let distance = hypot(to.x - from.x, to.y - from.y)
+            // 兩條線交叉的地方只是跨過去，距離越遠跳得越久、越高
+            let duration = 0.14 + Double(distance) / 170
+            let progress = CGFloat(now.timeIntervalSince(start) / duration)
+            stickman.face(toward: to.x)
+            if progress >= 1 {
+                stickman.place(x: to.x, elevation: max(0, groundY - to.y))
+                beginLeg(leg + 1, now: now, range: range)
+            } else {
+                let t = smoothstep(0, 1, progress)
+                if distance > 10 { stickman.setAction(.jump(progress: progress)) }
+                stickman.place(x: lerp(from.x, to.x, t),
+                               elevation: max(0, groundY - lerp(from.y, to.y, t)) + min(20, distance * 0.35) * sin(progress * .pi))
+            }
+
+        case .restOnLine(let start, let hanging, let phase):
+            guard let current = trip, let map = lineMap, items.contains(where: { $0.id == current.item })
+            else { return dropToGround(now: now) }
+            let elapsed = now.timeIntervalSince(start)
+            if hanging {
+                // 停在陡的地方：抓著線不動
+                stickman.setAction(.climb(phase: phase))
+            } else if elapsed < 1.4 {
+                stickman.setAction(.cheer(time: CGFloat(elapsed)))
+            } else {
+                stickman.setAction(.none)
+                if isWatchingFinger { stickman.face(toward: fingerPoint.x) }
+            }
+            if elapsed > 2.8 {
+                if let index = items.firstIndex(where: { $0.id == current.item }) { items[index].isDone = true }
+                // 下來的路線另外算：往下可以跳得比往上多，不一定原路回去
+                guard let down = map.tripDown(from: current.route.end) else { return dropToGround(now: now) }
+                trip = LineTrip(item: current.item, route: down, returning: true)
+                beginLeg(0, now: now, range: range)
+            }
+
+        case .drop(let start, let height):
+            let elapsed = CGFloat(now.timeIntervalSince(start))
+            let remaining = height - 450 * elapsed * elapsed
+            if remaining > 0 {
+                stickman.setAction(.fall(time: elapsed))
+                stickman.place(x: stickman.x, elevation: remaining)
+            } else {
+                stickman.place(x: min(max(stickman.x, range.lowerBound), range.upperBound))
+                if height > 30 {
+                    // 摔得比較高：蹲一下再站起來
+                    activity = .flinch(start: now.addingTimeInterval(-0.25))
+                } else {
+                    finish(now: now, rest: 0.3)
+                }
+            }
+
         case .hopOff(let start, let fromX, let toX, let height):
             let progress = CGFloat(now.timeIntervalSince(start) / 0.45)
             if progress >= 1 {
@@ -1055,23 +1319,46 @@ final class DeskWorld {
     private func begin(_ item: DeskItem, now: Date) {
         guard let index = items.firstIndex(where: { $0.id == item.id }) else { return }
         switch item.shape {
-        case .sword:
-            // 手上已經有劍就先丟掉舊的
-            if let old = items.firstIndex(where: { $0.holder == .stickman }) {
-                items[old].holder = .none
-                items[old].isResting = false
-            }
-            items[index].holder = .stickman
-            items[index].isDone = true
-            stickman.isHoldingSword = true
-            activity = .swing(start: now)
         case .ball:
             activity = .kick(item: item.id, start: now, didHit: false)
         case .box:
             activity = .push(item: item.id, start: now)
-        case .gun, .ink, .barrier:
+        case .sword, .gun, .ink, .barrier:
             items[index].isDone = true
             activity = .wander
+        }
+    }
+
+    /// 開始走路線的第 leg 段。已經沒有下一段時：上去的路線是到了目的地，下來的路線是回到地面。
+    /// hanging 和 phase 是剛走完的那一段最後的姿勢，停在目的地時沿用。
+    private func beginLeg(_ leg: Int, now: Date, range: ClosedRange<CGFloat>, hanging: Bool = false, phase: CGFloat = 0) {
+        guard let trip else { return dropToGround(now: now) }
+        if leg < trip.route.legs.count {
+            switch trip.route.legs[leg] {
+            case .along(_, let from, _):
+                activity = .onLine(leg: leg, distance: from)
+            case .jump:
+                // 從現在站的位置起跳，不是從線上的點，才不會先瞬間移動
+                lineSide = 0
+                let groundY = layout?.groundY ?? 0
+                activity = .lineJump(leg: leg, start: now,
+                                     from: CGPoint(x: stickman.x, y: groundY - stickman.elevation))
+            }
+        } else if !trip.returning {
+            activity = .restOnLine(start: now, hanging: hanging, phase: phase)
+        } else {
+            // 回到和地面相接的地方：比較高就跳下來，否則直接走下來
+            self.trip = nil
+            lineSide = 0
+            if stickman.elevation > 8 {
+                var toX = stickman.x + stickman.facing * 16
+                if !range.contains(toX) { toX = stickman.x - stickman.facing * 16 }
+                activity = .hopOff(start: now, fromX: stickman.x,
+                                   toX: min(max(toX, range.lowerBound), range.upperBound),
+                                   height: stickman.elevation)
+            } else {
+                finish(now: now, rest: 0.5)
+            }
         }
     }
 
@@ -1088,6 +1375,24 @@ final class DeskWorld {
         items.last(where: { $0.isActionable })
     }
 
+    /// 隨機挑一樣已經玩過的東西，當成還沒玩過。回傳 false 表示沒有東西可以玩。
+    private func revisitSomething() -> Bool {
+        let candidates = items.indices.filter { index in
+            let item = items[index]
+            guard item.isDone, item.holder == .none, item.isResting else { return false }
+            switch item.shape {
+            case .ink: return reachableLines.contains(item.id)
+            case .ball, .box: return true
+            case .sword, .gun, .barrier: return false
+            }
+        }
+        guard let index = candidates.randomElement() else { return false }
+        items[index].isDone = false
+        // 球再踢兩下
+        items[index].kickCount = max(0, maxKicks - 2)
+        return true
+    }
+
     /// 選下一個目的地，離現在的位置至少 70 點
     private func nextWanderTarget(in range: ClosedRange<CGFloat>) -> CGFloat {
         for _ in 0..<8 {
@@ -1096,20 +1401,5 @@ final class DeskWorld {
         }
         let middle = (range.lowerBound + range.upperBound) / 2
         return stickman.x < middle ? range.upperBound : range.lowerBound
-    }
-
-    /// 把拿著的劍接在前手上，方向沿著前臂
-    private func attachHeldSword(groundY: CGFloat) {
-        guard let index = items.firstIndex(where: { $0.holder == .stickman }),
-              case .sword(let length) = items[index].shape else { return }
-        let skeleton = stickman.skeleton(groundY: groundY)
-        let dx = skeleton.frontHand.x - skeleton.frontElbow.x
-        let dy = skeleton.frontHand.y - skeleton.frontElbow.y
-        let norm = max(hypot(dx, dy), 0.001)
-        // 握柄在筆畫起點，所以劍的中心在手往外半個劍長的位置
-        items[index].position = CGPoint(x: skeleton.frontHand.x + dx / norm * length / 2,
-                                        y: skeleton.frontHand.y + dy / norm * length / 2)
-        items[index].rotation = atan2(dy, dx)
-        items[index].velocity = .zero
     }
 }

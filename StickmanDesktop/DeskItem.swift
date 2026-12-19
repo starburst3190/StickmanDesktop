@@ -11,7 +11,7 @@ struct DeskItem: Identifiable {
         case box(width: CGFloat, height: CGFloat)
         /// L 形。長的那一段是槍管，沿著物件座標系的 x 軸；width、height 是轉正後的外框大小。
         case gun(width: CGFloat, height: CGFloat)
-        /// 還沒有反應的筆畫（長橫線、長直線），留在原地
+        /// 沙盒裡沒有封口的筆畫：留在畫的位置，不會掉也抓不起來，火柴人可以走上去
         case ink
         /// 對抗模式的擋板：留在原地，被火柴人撞到會扣耐久度
         case barrier
@@ -175,6 +175,19 @@ struct DeskItem: Identifiable {
             break
         }
         if maxHitPoints > hitPoints { hitPoints = maxHitPoints }
+    }
+
+    /// 沙盒裡沒有封口的筆畫，留在畫的位置
+    init?(fixedLine points: [CGPoint]) {
+        guard points.count >= 2 else { return nil }
+        let bounds = StrokeClassifier.boundingBox(points)
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        shape = .ink
+        position = center
+        rotation = 0
+        localPoints = points.map { CGPoint(x: $0.x - center.x, y: $0.y - center.y) }
+        isResting = true
+        isDone = true
     }
 
     /// 把辨識出來的兩筆變成進階武器

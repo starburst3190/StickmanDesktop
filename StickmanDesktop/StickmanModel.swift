@@ -23,6 +23,8 @@ enum StickmanAction: Equatable {
     case slash(progress: CGFloat)
     /// 前手舉槍指向正上方。腿照常站立或跑步。
     case aim
+    /// 沿著陡的線往上或往下爬。phase 隨著移動的距離增加，手腳輪流動。
+    case climb(phase: CGFloat)
 }
 
 /// 火柴人的身體：位置、朝向和姿勢。要做什麼由 DeskWorld 決定，這裡只負責做出來。
@@ -83,6 +85,12 @@ final class StickmanModel {
         x += facing * min(abs(dx), speed * walkAmount * dt)
         walkPhase += walkCadence * (speed / Self.walkSpeed) * walkAmount * dt
         return false
+    }
+
+    /// 這一格用走路姿勢。位置由呼叫的人用 place 設定（沿著線走的時候），這裡只更新腳步。
+    func stride(speed: CGFloat, dt: CGFloat) {
+        walkedThisFrame = true
+        walkPhase += walkCadence * (speed / Self.walkSpeed) * dt
     }
 
     /// 這一格用跑步姿勢。位置由呼叫的人用 place 設定，這裡只更新朝向和腳步。
@@ -283,6 +291,19 @@ final class StickmanModel {
             pose.frontUpperArm = .pi
             pose.frontForearm = .pi
             pose.lean = min(base.lean, 0.12)
+
+        case .climb(let phase):
+            // 雙手輪流往上抓，膝蓋彎著輪流往上蹬
+            let reach = sin(phase)
+            pose.lean = 0.1
+            pose.frontUpperArm = 1.9 + 0.45 * reach
+            pose.frontForearm = 2.35 + 0.45 * reach
+            pose.backUpperArm = 1.9 - 0.45 * reach
+            pose.backForearm = 2.35 - 0.45 * reach
+            pose.frontThigh = 0.95 - 0.35 * reach
+            pose.frontShin = pose.frontThigh - 1.2
+            pose.backThigh = 0.95 + 0.35 * reach
+            pose.backShin = pose.backThigh - 1.2
         }
         return pose
     }

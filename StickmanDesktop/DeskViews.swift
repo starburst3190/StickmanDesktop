@@ -164,6 +164,27 @@ struct BadgeView: View {
     }
 }
 
+/// 沙盒的「清空」按鈕，有畫東西時才出現。
+/// 按第一下變成「確定清空？」，幾秒內再按一下才會清掉。點擊由 DeskWorld 依位置判斷。
+struct ClearButtonView: View {
+    let layout: DeskLayout
+    let world: DeskWorld
+
+    var body: some View {
+        if world.hasDrawings {
+            let frame = layout.clearButtonFrame
+            let armed = world.isClearArmed
+            Text(armed ? "確定清空？" : "清空")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(armed ? Color.paper : Color.ink.opacity(0.7))
+                .frame(width: frame.width, height: frame.height)
+                .background(armed ? Color.warning : Color.white.opacity(0.6), in: Capsule())
+                .overlay { Capsule().stroke(Color.ink.opacity(0.1), lineWidth: 1) }
+                .position(x: frame.midX, y: frame.midY)
+        }
+    }
+}
+
 /// 模式切換按鈕：兩個點加上目前模式的名稱。點擊由 DeskWorld 依位置判斷。
 struct PageDotsView: View {
     let layout: DeskLayout
