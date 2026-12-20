@@ -316,6 +316,10 @@ final class ChallengeGame {
     private var knockCooldown: CGFloat = 0
     /// 被打下來落地之後要暈幾秒
     private var stunOnLanding: CGFloat = 0.8
+    /// 這次暈眩用真實秒數倒數（進階武器打的），不隨等級加速變短
+    private var stunRealTime = false
+    /// 落地後的暈眩用真實秒數
+    private var landingRealTime = false
     /// 已經因為存活時間拿到幾次時間暫停
     private var chargesEarned = 0
     /// 被打中後武器要掉下來。值是武器飛出去的方向。
@@ -325,6 +329,8 @@ final class ChallengeGame {
     /// 變成空手之後已經去撿過武器、已經踢過幾次
     private var triedFetch = false
     private var kicksWhileUnarmed = 0
+    /// 換拿玩家的武器時，原本的武器收著沒丟。撿來的用壞了直接拿回原本的，不用跑回去撿。
+    private var ownStowed = false
     private var strafeDirection: CGFloat = 1
     private var distanceSinceShot: CGFloat = 0
     /// 擋過子彈的擋板，以及是哪一次進攻的子彈。那一輪掃射結束後消失。
@@ -414,6 +420,8 @@ final class ChallengeGame {
         attackCount = 0
         weaponStreak = 0
         knockCooldown = 0
+        stunRealTime = false
+        landingRealTime = false
         level = 0
         shieldFlash = 0
         stunOnLanding = 0.8
@@ -432,6 +440,7 @@ final class ChallengeGame {
         pendingDrop = nil
         triedFetch = false
         kicksWhileUnarmed = 0
+        ownStowed = false
         self.feet = feet
         interrupt()
         condition = .moving
@@ -477,6 +486,7 @@ final class ChallengeGame {
         bullets = []
         fragments = []
         armament = .own
+        ownStowed = false
         pendingDrop = nil
         interrupt()
         condition = .moving
@@ -566,7 +576,9 @@ final class ChallengeGame {
     /// - Parameters:
     ///   - stun: 在地上暈幾秒。進階武器比較久。
     ///   - force: true 時不管免疫時間，暈眩或掉落中也有效（炸彈）。被方框困住時仍然無效。
-    func knock(direction: CGFloat, groundY: CGFloat, stun: CGFloat = 1.0, force: Bool = false) -> Bool {
+    ///   - realTime: true 時暈眩用真實秒數倒數，不隨等級加速變短（進階武器）
+    func knock(direction: CGFloat, groundY: CGFloat, stun: CGFloat = 1.0, force: Bool = false,
+               realTime: Bool = false) -> Bool {
         guard phase == .playing else { return false }
         guard force || knockCooldown <= 0 else {
             // 打在護盾上
@@ -580,11 +592,13 @@ final class ChallengeGame {
         case .stunned(let remaining):
             guard force else { return false }
             condition = .stunned(remaining: max(remaining, stun))
+            stunRealTime = stunRealTime || realTime
             logger.info("knocked while stunned")
             return true
         case .falling:
             guard force else { return false }
             stunOnLanding = max(stunOnLanding, stun)
+            landingRealTime = landingRealTime || realTime
             logger.info("knocked while falling")
             return true
         case .trapped:
@@ -594,9 +608,11 @@ final class ChallengeGame {
         interrupt()
         if feet.y >= groundY - 1 {
             condition = .stunned(remaining: stun)
+            stunRealTime = realTime
         } else {
             condition = .falling(velocity: CGVector(dx: direction * 90, dy: -60))
             stunOnLanding = max(0.8, stun - 0.2)
+            landingRealTime = realTime
         }
         knockCooldown = Self.knockImmunity
         pendingDrop = direction
@@ -708,7 +724,7 @@ final class ChallengeGame {
 
         case .stunned(let remaining):
             stickman.setAction(.stunned)
-            let left = remaining - dt * speed
+            let left = remaining - dt * (stunRealTime ? 1 : speed)
             condition = left > 0 ? .stunned(remaining: left) : .moving
 
         case .falling(var velocity):
@@ -722,7 +738,9 @@ final class ChallengeGame {
             if feet.y >= ground {
                 feet.y = ground
                 condition = .stunned(remaining: stunOnLanding)
+                stunRealTime = landingRealTime
                 stunOnLanding = 0.8
+                landingRealTime = false
                 logger.info("land")
             } else {
                 condition = .falling(velocity: velocity)
@@ -903,7 +921,7 @@ final class ChallengeGame {
     // MARK: 進攻規劃
 
     /// 從 dock 開始下一個行動。
-    /// - 拿著原本的武器：隨機選劍或槍進攻。地上有放了一陣子的武器時，有一半機率丟掉手上的去換。
+    /// - 拿著原本的武器：隨機選劍或槍進攻。地上有放了一陣子的武器時，有一半機率收起手上的去換。
     /// - 拿著撿來的武器：用它進攻，不預告。
     /// - 空手：先去撿地上最近的武器；沒得撿或沒撿到就上去踢一次 icon；踢完還是空手才拿回原本的武器。
     private func planAttack(layout: DeskLayout, items: inout [DeskItem]) {
@@ -942,9 +960,8 @@ final class ChallengeGame {
             return
         case .own:
             if forcedWeapon == nil, let target = looseWeapon(in: items, restedFor: swapDelay), Bool.random() {
-                // 丟掉手上的武器，去撿玩家留在地上的
-                dropWeapon(direction: target.position.x > feet.x ? -1 : 1, fling: false, items: &items)
-                triedFetch = true
+                // 收起手上的武器，去撿玩家留在地上的。沒撿到就繼續用原本的。
+                ownStowed = true
                 steps = [.run(toX: target.position.x), .pickUp(target.id)]
                 logger.info("swap")
                 return
@@ -1125,6 +1142,7 @@ final class ChallengeGame {
 
     private func disarm() {
         armament = .unarmed
+        ownStowed = false
         triedFetch = false
         kicksWhileUnarmed = 0
     }
@@ -1141,8 +1159,15 @@ final class ChallengeGame {
         }
         brokenStrokes.append(contentsOf: items[index].worldStrokes.map(\.points))
         items.remove(at: index)
-        disarm()
-        logger.info("held weapon used up")
+        if ownStowed {
+            // 原本的武器收著：直接拿回來
+            ownStowed = false
+            armament = .own
+            logger.info("held weapon used up, back to own")
+        } else {
+            disarm()
+            logger.info("held weapon used up")
+        }
     }
 
     /// 把撿來的武器接在前手上，方向沿著前臂

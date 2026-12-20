@@ -1336,7 +1336,7 @@ final class DeskWorld {
             shot.position.y += shot.velocity.dy * dt
             shot.age += dt
             if segmentDistance(previous, shot.position, body.low, body.high) <= bodyRadius {
-                if strike(direction: shot.velocity.dx >= 0 ? 1 : -1, layout: layout) {
+                if strike(direction: shot.velocity.dx >= 0 ? 1 : -1, layout: layout, realTime: shot.suppresses) {
                     hitCount += 1
                     logger.info("shot hit")
                 } else if shot.suppresses, mode == .challenge {
@@ -1373,14 +1373,22 @@ final class DeskWorld {
             guard onGround || touching else { continue }
 
             blasts.append(Blast(center: item.position, start: now))
-            fade(item)
-            items.remove(at: index)
+            if item.ammo > 1 {
+                // 還有次數：留在爆炸的位置，彈起來落地，可以再撿
+                items[index].ammo -= 1
+                items[index].isArmed = false
+                items[index].isResting = false
+                items[index].velocity = CGVector(dx: 0, dy: -180)
+            } else {
+                fade(item)
+                items.remove(at: index)
+            }
             let target = CGPoint(x: stickman.x, y: (body.low.y + body.high.y) / 2)
             let distance = hypot(target.x - item.position.x, target.y - item.position.y)
             var knocked = false
             if distance <= DeskItem.blastRadius {
                 knocked = strike(direction: stickman.x >= item.position.x ? 1 : -1, layout: layout,
-                                 stun: DeskItem.blastStun, force: true)
+                                 stun: DeskItem.blastStun, force: true, realTime: true)
                 if knocked { hitCount += 1 }
             }
             logger.info("bomb exploded distance=\(Int(distance)) knocked=\(knocked)")
@@ -1453,7 +1461,8 @@ final class DeskWorld {
         sampleTrail = trails
 
         guard let hit, strike(direction: hit.direction, layout: layout,
-                              stun: items[hit.index].knockStun) else { return }
+                              stun: items[hit.index].knockStun,
+                              realTime: items[hit.index].special != nil) else { return }
         hitCount += 1
         logger.info("hit speed=\(Int(hit.speed)) \(String(describing: self.items[hit.index].shape), privacy: .public)")
 
@@ -1476,10 +1485,11 @@ final class DeskWorld {
 
     /// 火柴人被打中的反應。回傳 false 表示這一下沒有效果（它正在倒地或剛被打過）。
     /// stun 和 force 只在對抗模式有作用，意思和 ChallengeGame.knock 一樣。
-    private func strike(direction: CGFloat, layout: DeskLayout, stun: CGFloat = 1.0, force: Bool = false) -> Bool {
+    private func strike(direction: CGFloat, layout: DeskLayout, stun: CGFloat = 1.0, force: Bool = false,
+                        realTime: Bool = false) -> Bool {
         switch mode {
         case .challenge:
-            return game.knock(direction: direction, groundY: layout.groundY, stun: stun, force: force)
+            return game.knock(direction: direction, groundY: layout.groundY, stun: stun, force: force, realTime: realTime)
         case .sandbox:
             if case .flinch = activity { return false }
             if case .drop = activity { return false }
