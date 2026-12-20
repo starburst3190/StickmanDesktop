@@ -329,6 +329,8 @@ final class DeskWorld {
     @ObservationIgnored private var lineMap: LineMap?
     /// 從地面走得到的線
     @ObservationIgnored private var reachableLines: Set<UUID> = []
+    /// 球和箱子會碰到的線，和路線圖用同一組點。只在沙盒傳給物件。
+    @ObservationIgnored private var itemSurfaces: [DeskItem.Surface] = []
     /// 火柴人正在走的路線
     @ObservationIgnored private var trip: LineTrip?
 
@@ -693,6 +695,15 @@ final class DeskWorld {
             if case .ink = item.shape { lines.append((item.id, item.worldPoints)) }
         }
         let map = LineMap(lines: lines, groundY: layout.groundY, floor: layout.walkRange)
+        itemSurfaces = map.paths.map { DeskItem.Surface(points: $0.points) }
+        // 線變了：停在半空的球和箱子重新落下，底下的線還在的話會停回原處
+        for index in items.indices where items[index].isResting && items[index].holder == .none
+            && items[index].heightAboveGround(groundY: layout.groundY) > 1 {
+            switch items[index].shape {
+            case .ball, .box: items[index].isResting = false
+            case .sword, .gun, .ink, .barrier: break
+            }
+        }
         let reachable = map.reachable
         if markNew {
             for index in items.indices where reachable.contains(items[index].id) && !reachableLines.contains(items[index].id) {
@@ -1670,7 +1681,8 @@ final class DeskWorld {
         for index in items.indices {
             // 落地的物件只能待在 dock 上緣平的部分
             items[index].step(dt: dt, groundY: layout.groundY, walls: walls,
-                              floor: layout.floorRange, cornerHeight: layout.dockCurveInset)
+                              floor: layout.floorRange, cornerHeight: layout.dockCurveInset,
+                              surfaces: mode == .sandbox ? itemSurfaces : [])
         }
         for index in items.indices where items[index].keepGripDown() {
             // 筆跡上下翻了，抓握點也要跟著翻，槍才不會跳一下
@@ -2229,7 +2241,16 @@ final class DeskWorld {
     }
 
     private func newestActionableItem() -> DeskItem? {
-        items.last(where: { $0.isActionable })
+        items.last(where: { $0.isActionable && !isUpOnLine($0) })
+    }
+
+    /// 球或箱子停在線上（不在地面）。火柴人只在地面玩球和箱子，停在線上的不去找。
+    private func isUpOnLine(_ item: DeskItem) -> Bool {
+        guard let layout else { return false }
+        switch item.shape {
+        case .ball, .box: return item.isResting && item.heightAboveGround(groundY: layout.groundY) > 2
+        case .sword, .gun, .ink, .barrier: return false
+        }
     }
 
     /// 隨機挑一樣已經玩過的東西，當成還沒玩過。回傳 false 表示沒有東西可以玩。
@@ -2239,7 +2260,7 @@ final class DeskWorld {
             guard item.isDone, item.holder == .none, item.isResting else { return false }
             switch item.shape {
             case .ink: return reachableLines.contains(item.id)
-            case .ball, .box: return true
+            case .ball, .box: return !isUpOnLine(item)
             case .sword, .gun, .barrier: return false
             }
         }

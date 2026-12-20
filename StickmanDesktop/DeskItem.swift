@@ -26,8 +26,10 @@ struct DeskItem: Identifiable {
     /// 物件座標系 x 軸在螢幕上的角度（弧度）
     var rotation: CGFloat
     var velocity: CGVector = .zero
-    /// 已經停在地面上
+    /// 已經停下來：在地面上，或在沙盒的線上
     var isResting = false
+    /// 球貼著線、幾乎不動已經多久（秒）。夠久才算停在線上。
+    private var slowTime: CGFloat = 0
     /// 誰拿著這個物件
     enum Holder: Equatable {
         case none
@@ -363,14 +365,44 @@ struct DeskItem: Identifiable {
 
     // MARK: 物理
 
+    /// 球和箱子會碰到的一條線：沙盒裡固定的線，點的間隔和火柴人走的路線一樣
+    struct Surface {
+        let points: [CGPoint]
+        let bounds: CGRect
+
+        init(points: [CGPoint]) {
+            self.points = points
+            bounds = StrokeClassifier.boundingBox(points)
+        }
+    }
+
+    /// 物件底部離地面還有多高。停在線上的物件大於 0。
+    func heightAboveGround(groundY: CGFloat) -> CGFloat {
+        groundY - (position.y + halfHeight)
+    }
+
     /// 重力、落地、彈跳。walls 是物件在半空中可以到達的 x 範圍的外框。
     /// floor 是地面上平的部分：離地不到 cornerHeight 時，範圍從 walls 逐漸縮到 floor，
     /// 物件落地後不會停在 dock 兩端的圓角上。
+    /// surfaces 是球和箱子會碰到的線，只有沙盒會給。
     mutating func step(dt: CGFloat, groundY: CGFloat, walls: ClosedRange<CGFloat>,
-                       floor: ClosedRange<CGFloat>? = nil, cornerHeight: CGFloat = 0) {
+                       floor: ClosedRange<CGFloat>? = nil, cornerHeight: CGFloat = 0,
+                       surfaces: [Surface] = []) {
         guard holder == .none, !isResting else { return }
         defer { if isResting { isThreat = false } }
 
+        if case .ball(let radius) = shape, !surfaces.isEmpty {
+            // 線沒有厚度：分成幾小步，每一步移動不超過半徑的一半，快速丟出的球才不會穿過去
+            let travel = hypot(velocity.dx, velocity.dy) * dt
+            let count = min(max(Int((travel / max(radius * 0.5, 2)).rounded(.up)), 1), 12)
+            for _ in 0..<count where !isResting {
+                stepBall(dt: dt / CGFloat(count), radius: radius, groundY: groundY, walls: walls,
+                         floor: floor, cornerHeight: cornerHeight, surfaces: surfaces)
+            }
+            return
+        }
+
+        let previousBottom = position.y + halfHeight
         velocity.dy += 900 * dt
         position.x += velocity.dx * dt
         position.y += velocity.dy * dt
@@ -414,7 +446,15 @@ struct DeskItem: Identifiable {
             // 畫歪的方框落下時逐漸轉正
             rotation += (0 - rotation) * min(1, 7 * dt)
             position.x = min(max(position.x, minX), maxX)
-            if position.y >= floorY {
+            // 往下掉時碰到線就停在線上：找箱子底下、上一格還在箱底下面的線裡最高的一點
+            if velocity.dy > 0, let top = Self.highestSupport(in: surfaces, from: position.x - halfWidth,
+                                                              to: position.x + halfWidth, below: previousBottom - 1),
+               top < groundY, position.y + halfHeight >= top {
+                position.y = top - halfHeight
+                rotation = 0
+                velocity = .zero
+                isResting = true
+            } else if position.y >= floorY {
                 position.y = floorY
                 rotation = 0
                 velocity = .zero
@@ -424,5 +464,107 @@ struct DeskItem: Identifiable {
         case .ink, .barrier:
             break
         }
+    }
+
+    /// 球的一小步：重力、移動、撞線、撞牆、落地
+    private mutating func stepBall(dt: CGFloat, radius: CGFloat, groundY: CGFloat,
+                                   walls: ClosedRange<CGFloat>, floor: ClosedRange<CGFloat>?,
+                                   cornerHeight: CGFloat, surfaces: [Surface]) {
+        velocity.dy += 900 * dt
+        position.x += velocity.dx * dt
+        position.y += velocity.dy * dt
+
+        // 撞線：找所有線上離球心最近的一點，從那一點把球推出去，往線裡面的速度反彈或吃掉。
+        // 一次只處理最近的一點，否則先處理到旁邊線段的端點，會往斜的方向推。夾在兩條線之間時重複幾次。
+        var normalSum = CGVector.zero
+        for _ in 0..<3 {
+            var nearest: (point: CGPoint, distance: CGFloat)?
+            for surface in surfaces where surface.bounds.insetBy(dx: -radius, dy: -radius).contains(position) {
+                for (a, b) in zip(surface.points, surface.points.dropFirst()) {
+                    let closest = Self.closestPoint(on: a, b, to: position)
+                    let distance = hypot(position.x - closest.x, position.y - closest.y)
+                    if distance < (nearest?.distance ?? radius) { nearest = (closest, distance) }
+                }
+            }
+            guard let nearest, nearest.distance > 0.0001 else { break }
+            let normal = CGVector(dx: (position.x - nearest.point.x) / nearest.distance,
+                                  dy: (position.y - nearest.point.y) / nearest.distance)
+            position.x += normal.dx * (radius - nearest.distance)
+            position.y += normal.dy * (radius - nearest.distance)
+            let into = velocity.dx * normal.dx + velocity.dy * normal.dy
+            if into < 0 {
+                // 撞得夠快才彈起來，否則貼著線滾
+                let bounce: CGFloat = into < -70 ? 0.55 : 0
+                velocity.dx -= normal.dx * into * (1 + bounce)
+                velocity.dy -= normal.dy * into * (1 + bounce)
+            }
+            normalSum.dx += normal.dx
+            normalSum.dy += normal.dy
+        }
+        let touching = hypot(normalSum.dx, normalSum.dy) > 0.0001
+        if touching {
+            // 貼著線時的滾動摩擦，和在地上一樣
+            let keep = max(0, 1 - 3.2 * dt)
+            velocity.dx *= keep
+            velocity.dy *= keep
+        }
+
+        let floorY = groundY - radius
+        let inner = floor ?? walls
+        let share = cornerHeight > 0 ? min(max(1 - (floorY - position.y) / cornerHeight, 0), 1) : 1
+        let minX = walls.lowerBound + (inner.lowerBound - walls.lowerBound) * share + radius
+        let maxX = max(minX, walls.upperBound + (inner.upperBound - walls.upperBound) * share - radius)
+        if position.x < minX { position.x = minX; velocity.dx = abs(velocity.dx) * 0.5 }
+        if position.x > maxX { position.x = maxX; velocity.dx = -abs(velocity.dx) * 0.5 }
+        if position.y >= floorY {
+            position.y = floorY
+            velocity.dy = velocity.dy > 70 ? -velocity.dy * 0.55 : 0
+            velocity.dx *= max(0, 1 - 3.2 * dt)
+            if velocity.dy == 0, abs(velocity.dx) < 10 {
+                velocity = .zero
+                isResting = true
+            }
+        } else if touching, hypot(velocity.dx, velocity.dy) < 12,
+                  normalSum.dy / hypot(normalSum.dx, normalSum.dy) < -0.5 {
+            // 停在線上：貼著線、接觸方向大致朝上、幾乎不動超過 0.25 秒。
+            // 斜坡上的球只有換方向的那一下會慢，不會停；平的線和凹處會停。
+            slowTime += dt
+            if slowTime > 0.25 {
+                velocity = .zero
+                isResting = true
+                slowTime = 0
+            }
+        } else {
+            slowTime = 0
+        }
+        rotation += velocity.dx / radius * dt
+    }
+
+    /// 線段 ab 上離 p 最近的點
+    static func closestPoint(on a: CGPoint, _ b: CGPoint, to p: CGPoint) -> CGPoint {
+        let abx = b.x - a.x, aby = b.y - a.y
+        let lengthSquared = abx * abx + aby * aby
+        guard lengthSquared > 0 else { return a }
+        let t = min(max(((p.x - a.x) * abx + (p.y - a.y) * aby) / lengthSquared, 0), 1)
+        return CGPoint(x: a.x + abx * t, y: a.y + aby * t)
+    }
+
+    /// 在 x 介於 from 和 to 之間的線段裡，找低於 below（螢幕座標比它大）的最高一點。沒有回傳 nil。
+    /// 比 LinePath.steepAngle 陡的線段不算：箱子不會停在陡坡或直線上，會從旁邊掉下去。
+    static func highestSupport(in surfaces: [Surface], from: CGFloat, to: CGFloat, below: CGFloat) -> CGFloat? {
+        var best: CGFloat?
+        for surface in surfaces where surface.bounds.maxX >= from && surface.bounds.minX <= to
+            && surface.bounds.maxY >= below {
+            for (a, b) in zip(surface.points, surface.points.dropFirst()) {
+                let low = max(min(a.x, b.x), from), high = min(max(a.x, b.x), to)
+                guard low <= high, atan2(abs(b.y - a.y), abs(b.x - a.x)) <= LinePath.steepAngle else { continue }
+                // 線段在箱子寬度內那一部分的兩端，取比較高的那一端
+                func y(at x: CGFloat) -> CGFloat { a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x) }
+                let top = min(y(at: low), y(at: high))
+                guard top >= below else { continue }
+                if best == nil || top < best! { best = top }
+            }
+        }
+        return best
     }
 }
