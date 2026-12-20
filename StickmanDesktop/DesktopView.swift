@@ -24,7 +24,7 @@ struct DesktopView: View {
                 StatusBarView(layout: layout, game: world.game,
                               pauseInk: world.isPaused ? world.pauseInk : nil,
                               shake: world.inkOutCount)
-                PageDotsView(layout: layout, mode: world.mode)
+                PageDotsView(layout: layout, mode: world.mode, isCollapsed: world.isModeButtonCollapsed)
                 PauseView(layout: layout, world: world)
                 ClearButtonView(layout: layout, world: world)
                 WorldView(world: world, layout: layout)

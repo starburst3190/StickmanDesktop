@@ -230,20 +230,27 @@ struct DeleteButtonView: View {
 struct PageDotsView: View {
     let layout: DeskLayout
     let mode: DeskWorld.Mode
+    /// 對抗進行中收合：只剩兩個點
+    var isCollapsed = false
 
     var body: some View {
-        let frame = layout.pageDotsFrame
+        let frame = isCollapsed ? layout.pageDotsCollapsedFrame : layout.pageDotsFrame
         HStack(spacing: 7) {
             Circle().fill(Color.ink.opacity(mode == .sandbox ? 0.85 : 0.25)).frame(width: 7, height: 7)
             Circle().fill(Color.ink.opacity(mode == .challenge ? 0.85 : 0.25)).frame(width: 7, height: 7)
-            Text(mode == .sandbox ? "遊樂場" : "對抗")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Color.ink.opacity(0.7))
+            if !isCollapsed {
+                Text(mode == .sandbox ? "遊樂場" : "對抗")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.ink.opacity(0.7))
+                    .fixedSize()
+                    .transition(.opacity)
+            }
         }
         .frame(width: frame.width, height: frame.height)
-        .background(Color.white.opacity(0.6), in: Capsule())
+        .background(Color.white.opacity(isCollapsed ? 0.45 : 0.6), in: Capsule())
         .overlay { Capsule().stroke(Color.ink.opacity(0.1), lineWidth: 1) }
         .position(x: frame.midX, y: frame.midY)
+        .animation(.spring(duration: 0.35, bounce: 0.2), value: isCollapsed)
     }
 }
 

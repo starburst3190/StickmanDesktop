@@ -203,21 +203,23 @@ struct DeskItem: Identifiable {
         }
         let reach = extraStrokes.flatMap(\.points).map { abs($0.y) }.max() ?? 0
         let span = (localPoints + extraStrokes.flatMap(\.points)).map { abs($0.x) }.max() ?? 0
+        // 耐久度、子彈和炸彈次數：每把進階武器用完約讓火柴人停 15 秒（暈眩秒數 × 次數）
         switch complex.kind {
         case .greatsword:
-            maxHitPoints = 5
+            maxHitPoints = 10
             restHeight = max(2.5, reach)
             restWidth = span
         case .hammer:
-            maxHitPoints = 4
+            maxHitPoints = 7
             restHeight = max(2.5, reach)
             restWidth = span
         case .machineGun:
-            ammo = 20
+            ammo = 75
             fireInterval = 0.2
         case .bomb:
-            // 炸彈只靠爆炸，本身碰到火柴人不算打中
+            // 炸彈只靠爆炸，本身碰到火柴人不算打中。可以炸 bombUses 次。
             maxHitPoints = 0
+            ammo = Self.bombUses
             isThreat = false
             isDone = true
         }
@@ -236,6 +238,8 @@ struct DeskItem: Identifiable {
     /// 炸彈爆炸的範圍和暈眩秒數
     static let blastRadius: CGFloat = 110
     static let blastStun: CGFloat = 4
+    /// 一顆炸彈可以炸幾次。炸完還有次數就留在原地，可以再撿起來丟。
+    static let bombUses = 5
 
     /// 火柴人原本的武器掉在地上時變成的物件。point 是它手的位置。
     static func stickmanWeapon(gun: Bool, at point: CGPoint) -> DeskItem? {

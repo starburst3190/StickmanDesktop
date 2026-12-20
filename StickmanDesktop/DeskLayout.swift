@@ -104,6 +104,11 @@ struct DeskLayout {
         CGRect(x: size.width / 2 - 48, y: dockFrame.minY - 112, width: 96, height: 30)
     }
 
+    /// 對抗進行中收合的模式切換按鈕：只剩兩個點，中心不變
+    var pageDotsCollapsedFrame: CGRect {
+        CGRect(x: pageDotsFrame.midX - 20, y: pageDotsFrame.minY, width: 40, height: pageDotsFrame.height)
+    }
+
     /// 時間暫停按鈕，在模式切換按鈕右邊。暫停中是「完成」。
     var pauseButtonFrame: CGRect {
         CGRect(x: pageDotsFrame.maxX + 10, y: pageDotsFrame.minY, width: 84, height: 30)

@@ -354,6 +354,22 @@ final class DeskWorld {
     @ObservationIgnored private var pauseKinds: [StrokeKind] = []
     /// 上一次時間暫停結束的時間
     @ObservationIgnored private var pauseEndedAt: Date = .distantPast
+    /// 對抗正式開始幾秒後收合模式切換按鈕，避免玩到一半誤觸切回遊樂場
+    static let modeButtonCollapseDelay: CGFloat = 5
+    /// 點收合的按鈕後展開多久。展開時再點一次才切換。
+    static let modeButtonPeekTime: TimeInterval = 3
+    private var modeButtonPeekUntil: Date = .distantPast
+
+    /// 模式切換按鈕現在是收合的
+    var isModeButtonCollapsed: Bool {
+        mode == .challenge && game.phase == .playing && !game.isTutorial
+            && game.elapsed >= Self.modeButtonCollapseDelay && now >= modeButtonPeekUntil
+    }
+
+    /// 模式切換按鈕現在的範圍，收合時比較小
+    func modeButtonFrame(_ layout: DeskLayout) -> CGRect {
+        isModeButtonCollapsed ? layout.pageDotsCollapsedFrame : layout.pageDotsFrame
+    }
     /// 抓著的物件最近 0.12 秒的位置，放手時用來算丟出去的速度
     private var heldTrail: [(time: Date, position: CGPoint)] = []
     /// 每個物件上一格的取樣點，用來算這一格掃過的範圍
@@ -477,9 +493,15 @@ final class DeskWorld {
         liveStrokeLength = 0
 
         guard length >= StrokeClassifier.minimumLength else {
-            if let layout, let start = points.first, layout.pageDotsFrame.contains(start) {
-                // 點了模式切換按鈕
-                setMode(mode == .sandbox ? .challenge : .sandbox, layout: layout)
+            if let layout, let start = points.first, modeButtonFrame(layout).contains(start) {
+                if isModeButtonCollapsed {
+                    // 收合的按鈕：先展開，展開時再點才切換
+                    modeButtonPeekUntil = now.addingTimeInterval(Self.modeButtonPeekTime)
+                } else {
+                    // 點了模式切換按鈕
+                    modeButtonPeekUntil = .distantPast
+                    setMode(mode == .sandbox ? .challenge : .sandbox, layout: layout)
+                }
             } else if let layout, let start = points.first, mode == .challenge,
                       layout.pauseButtonFrame.contains(start) {
                 // 時間暫停按鈕：暫停中是「完成」，教學關是「略過」
@@ -1044,7 +1066,7 @@ final class DeskWorld {
 
     /// point 是不是在模式切換、時間暫停或重畫按鈕上。按在按鈕上不會抓起旁邊的東西。
     private func isOnButton(_ point: CGPoint, layout: DeskLayout) -> Bool {
-        if layout.pageDotsFrame.contains(point) { return true }
+        if modeButtonFrame(layout).contains(point) { return true }
         guard mode == .challenge else { return hasDrawings && layout.clearButtonFrame.contains(point) }
         return layout.pauseButtonFrame.contains(point) || (isPaused && layout.redrawButtonFrame.contains(point))
     }
@@ -1336,7 +1358,7 @@ final class DeskWorld {
             shot.position.y += shot.velocity.dy * dt
             shot.age += dt
             if segmentDistance(previous, shot.position, body.low, body.high) <= bodyRadius {
-                if strike(direction: shot.velocity.dx >= 0 ? 1 : -1, layout: layout) {
+                if strike(direction: shot.velocity.dx >= 0 ? 1 : -1, layout: layout, realTime: shot.suppresses) {
                     hitCount += 1
                     logger.info("shot hit")
                 } else if shot.suppresses, mode == .challenge {
@@ -1373,14 +1395,22 @@ final class DeskWorld {
             guard onGround || touching else { continue }
 
             blasts.append(Blast(center: item.position, start: now))
-            fade(item)
-            items.remove(at: index)
+            if item.ammo > 1 {
+                // 還有次數：留在爆炸的位置，彈起來落地，可以再撿
+                items[index].ammo -= 1
+                items[index].isArmed = false
+                items[index].isResting = false
+                items[index].velocity = CGVector(dx: 0, dy: -180)
+            } else {
+                fade(item)
+                items.remove(at: index)
+            }
             let target = CGPoint(x: stickman.x, y: (body.low.y + body.high.y) / 2)
             let distance = hypot(target.x - item.position.x, target.y - item.position.y)
             var knocked = false
             if distance <= DeskItem.blastRadius {
                 knocked = strike(direction: stickman.x >= item.position.x ? 1 : -1, layout: layout,
-                                 stun: DeskItem.blastStun, force: true)
+                                 stun: DeskItem.blastStun, force: true, realTime: true)
                 if knocked { hitCount += 1 }
             }
             logger.info("bomb exploded distance=\(Int(distance)) knocked=\(knocked)")
@@ -1453,7 +1483,8 @@ final class DeskWorld {
         sampleTrail = trails
 
         guard let hit, strike(direction: hit.direction, layout: layout,
-                              stun: items[hit.index].knockStun) else { return }
+                              stun: items[hit.index].knockStun,
+                              realTime: items[hit.index].special != nil) else { return }
         hitCount += 1
         logger.info("hit speed=\(Int(hit.speed)) \(String(describing: self.items[hit.index].shape), privacy: .public)")
 
@@ -1476,10 +1507,11 @@ final class DeskWorld {
 
     /// 火柴人被打中的反應。回傳 false 表示這一下沒有效果（它正在倒地或剛被打過）。
     /// stun 和 force 只在對抗模式有作用，意思和 ChallengeGame.knock 一樣。
-    private func strike(direction: CGFloat, layout: DeskLayout, stun: CGFloat = 1.0, force: Bool = false) -> Bool {
+    private func strike(direction: CGFloat, layout: DeskLayout, stun: CGFloat = 1.0, force: Bool = false,
+                        realTime: Bool = false) -> Bool {
         switch mode {
         case .challenge:
-            return game.knock(direction: direction, groundY: layout.groundY, stun: stun, force: force)
+            return game.knock(direction: direction, groundY: layout.groundY, stun: stun, force: force, realTime: realTime)
         case .sandbox:
             if case .flinch = activity { return false }
             if case .drop = activity { return false }
