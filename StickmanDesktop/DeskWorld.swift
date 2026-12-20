@@ -344,13 +344,15 @@ final class DeskWorld {
     /// 在 icon 上開始站起來的時間
     static let iconStandUpAt = iconSitUntil - Double(StickmanAction.standUpDuration)
     private struct LineTrip {
-        let item: UUID
+        var item: UUID
         var route: LineMap.Trip
         var returning: Bool
         /// 走完之後從終點去碰這一格的 icon
         var press: Int?
         /// 這條路線是為了去碰 icon 排的（包含先走回地面的路線），走得比平常快
         var forPress = false
+        /// 往下的路被刪掉、找不到別的路：走到終點之後直接跳下去
+        var stranded = false
     }
     /// 在陡的線上，身體往線的旁邊偏多少（正值是右邊），才不會整個蓋在線上
     @ObservationIgnored private var lineSide: CGFloat = 0
@@ -620,10 +622,15 @@ final class DeskWorld {
     private func clearSandbox() {
         for item in items { fade(item) }
         items = []
+        let oldMap = lineMap
         rebuildLineMap(markNew: false)
         clearArmedUntil = .distantPast
         selection = nil
-        dropToGround(now: now)
+        // 站在 icon 上的話留著（icon 還在），其他情況掉回地面
+        if trip != nil, let oldMap, let newMap = lineMap, remapTrip(from: oldMap, to: newMap) {
+        } else {
+            dropToGround(now: now)
+        }
         saveSandbox()
     }
 
@@ -687,11 +694,133 @@ final class DeskWorld {
         let item = items.remove(at: index)
         fade(item)
         if case .ink = item.shape {
-            // 線的編號會變，正在走的路線不能再用
+            let oldMap = lineMap
             rebuildLineMap(markNew: false)
-            if trip != nil { dropToGround(now: now) }
+            // 線的編號會變：正在走的路線換成新路線圖的編號。只有腳下（或正要跳上去）的線被刪掉才掉下來。
+            if trip != nil {
+                if let oldMap, let newMap = lineMap, remapTrip(from: oldMap, to: newMap) {
+                    // 路線接上了，照原本的動作繼續
+                } else {
+                    dropToGround(now: now)
+                }
+            }
         }
         saveSandbox()
+    }
+
+    /// 刪掉一條線之後，把正在走的路線換成新路線圖的編號。
+    /// 火柴人腳下的線（或正在跳過去的落腳處）被刪掉時回傳 false，由呼叫的人讓它掉下來。
+    /// 後面要經過的線被刪掉時：往上的路線走到目前這一段的盡頭就停；往下的路線從那裡重新找一條下去的路。
+    private func remapTrip(from old: LineMap, to new: LineMap) -> Bool {
+        guard var current = trip else { return true }
+        func remapNode(_ node: Int) -> Int? {
+            new.node(lineID: old.lineID(of: node), index: old.indexOnLine(of: node))
+        }
+        /// 一段路換成新編號；經過或落在被刪的線上就是 nil
+        func remapLeg(_ leg: LineMap.Leg) -> LineMap.Leg? {
+            switch leg {
+            case .along(let line, let from, let to):
+                guard old.paths.indices.contains(line), let index = new.lineIndex(of: old.paths[line].id) else { return nil }
+                return .along(line: index, from: from, to: to)
+            case .jump(_, let to):
+                guard let landing = old.node(at: to), remapNode(landing) != nil else { return nil }
+                return leg
+            }
+        }
+        // 已經走過的段不會再用到，被刪掉的話放一個不會用的占位，讓後面的段編號不變
+        let placeholder = LineMap.Leg.jump(from: .zero, to: .zero)
+        let legs = current.route.legs.map(remapLeg)
+        let end = remapNode(current.route.end)
+
+        /// 在第 leg 段的 node 停下來：往上的路線就停在那裡，往下的路線從那裡另外找路下去
+        func cut(after leg: Int, at node: Int, along: LineMap.Leg) {
+            var kept = legs[..<leg].map { $0 ?? placeholder } + [along]
+            if current.returning, let down = new.tripDown(from: node) {
+                kept += down.legs
+                current.route.end = down.end
+                current.route.groundPoint = down.groundPoint
+                current.route.groundElevation = down.groundElevation
+            } else if current.returning {
+                // 往下的路找不到：走到這裡就直接跳下去
+                current.stranded = true
+                current.route.end = node
+            } else {
+                current.route.end = node
+            }
+            current.route.legs = kept
+        }
+
+        switch activity {
+        case .toLine:
+            // 還在地面走向線的起點：路線經過的線沒了就不去，否則照原本的路線（編號換新）
+            guard let end, !legs.contains(where: { $0 == nil }) else {
+                trip = nil
+                finish(now: now)
+                return true
+            }
+            current.route.legs = legs.map { $0! }
+            current.route.end = end
+
+        case .mountLine:
+            // 正跳上第一段：第一段的線沒了就是腳下沒東西
+            guard !legs.isEmpty, let end, !legs.contains(where: { $0 == nil }) else { return false }
+            current.route.legs = legs.map { $0! }
+            current.route.end = end
+
+        case .onLine(let leg, let distance):
+            guard legs.indices.contains(leg), case .along(let line, let from, _)? = legs[leg] else { return false }
+            if let end, !legs[leg...].contains(where: { $0 == nil }) {
+                current.route.legs = legs.map { $0 ?? placeholder }
+                current.route.end = end
+            } else {
+                // 走到離現在最近的節點就停（或從那裡改路下去）
+                guard let here = new.node(line: line, distance: distance) else { return false }
+                let stop = CGFloat(new.indexOnLine(of: here)) * LinePath.spacing
+                cut(after: leg, at: here, along: .along(line: line, from: from, to: stop))
+            }
+
+        case .lineJump(let leg, _, _):
+            guard legs.indices.contains(leg), let jump = legs[leg], case .jump(_, let to) = jump,
+                  let landing = old.node(at: to).flatMap(remapNode) else { return false }
+            if let end, !legs[leg...].contains(where: { $0 == nil }) {
+                current.route.legs = legs.map { $0 ?? placeholder }
+                current.route.end = end
+            } else {
+                cut(after: leg, at: landing, along: jump)
+            }
+
+        default:
+            // 已經停在路線終點（停著、坐著、去碰 icon 再回來）：只看終點還在不在
+            guard let end else {
+                // 從被刪的線上跳去碰 icon、還在半空：碰完直接落回地面
+                if case .pressIcon = activity {
+                    trip = nil
+                    return true
+                }
+                return false
+            }
+            current.route.legs = legs.map { $0 ?? placeholder }
+            current.route.end = end
+            switch activity {
+            case .sit(let start, let node?):
+                guard let node = remapNode(node) else { return false }
+                activity = .sit(start: start, node: node)
+            case .greet(let start, let node?, let fromSitting):
+                guard let node = remapNode(node) else { return false }
+                activity = .greet(start: start, node: node, fromSitting: fromSitting)
+            default:
+                break
+            }
+        }
+        // 路線的目標線被刪了：改記終點所在的線
+        if !tripAnchorExists(current.item) { current.item = new.lineID(of: current.route.end) }
+        trip = current
+        return true
+    }
+
+    /// 路線掛在的東西還在：畫的線還沒被刪，或是 icon 上緣（一直都在）
+    private func tripAnchorExists(_ id: UUID) -> Bool {
+        Self.iconTopIDs.contains(id) || items.contains(where: { $0.id == id })
     }
 
     /// 用現在所有固定的線重算路線圖。
@@ -863,19 +992,25 @@ final class DeskWorld {
         let frame = layout.iconFrame(slot: slot)
         let item = trip?.item ?? map.lineID(of: node)
         let here = CGPoint(x: stickman.x, y: stickman.elevation)
-        if map.isPlatform(node: node), let current = trip, let stay = map.trip(from: node, toAny: [(node, 0)]) {
-            // 站在 icon 上：碰得到的 icon（包括腳下這一個）直接從這裡過去，碰完回到原處
-            let touch = pressTouch(from: here, icon: frame, groundY: layout.groundY)
-            if hypot(touch.feet.x - here.x, touch.feet.y - here.y) <= pressHopFromLine {
-                trip = LineTrip(item: current.item, route: stay, returning: false, press: slot, forPress: true)
-                activity = .pressIcon(slot: slot, start: now, from: here)
-                return
-            }
+        let touchHere = pressTouch(from: here, icon: frame, groundY: layout.groundY)
+        let hopHere = hypot(touchHere.feet.x - here.x, touchHere.feet.y - here.y)
+        // 從這裡直接跳過去，碰完回到這裡
+        let stay = map.canStand(node: node) ? map.trip(from: node, toAny: [(node, 0)]) : nil
+        func pressFromHere(_ stay: LineMap.Trip) {
+            trip = LineTrip(item: item, route: stay, returning: false, press: slot, forPress: true)
+            activity = .pressIcon(slot: slot, start: now, from: here)
+        }
+        if map.isPlatform(node: node), let stay, hopHere <= pressHopFromLine {
+            // 站在 icon 上：碰得到的 icon（包括腳下這一個）直接從這裡過去
+            return pressFromHere(stay)
         }
         if let route = map.trip(from: node, toAny: launchTargets(map, icon: frame, groundY: layout.groundY,
                                                                  maxHop: pressHopFromLine)) {
             trip = LineTrip(item: map.lineID(of: route.end), route: route, returning: false, press: slot, forPress: true)
             pressDeadline = now.addingTimeInterval(pressPatience + travelTime(route))
+        } else if let stay, hopHere < groundPressHop(icon: frame, layout: layout) {
+            // 附近沒有更好的起跳點，但從這裡跳比回到地面再跳近（例如站在下面一排 icon 上點上面的 icon）
+            return pressFromHere(stay)
         } else if pressTouch(from: here, icon: frame, groundY: layout.groundY).kind == .below,
                   abs(here.x - frame.midX) <= 90 {
             // 線上沒有站得住的起跳點（例如整條都是陡的），但 icon 就在上方不遠：直接跳上去，碰完落回地面
@@ -890,6 +1025,13 @@ final class DeskWorld {
             return dropToGround(now: now)
         }
         beginLeg(0, now: now, range: layout.walkRange)
+    }
+
+    /// 從地面跳去碰這個 icon 要跳多遠：站在 icon 正下方（走得到的範圍內）起跳
+    private func groundPressHop(icon frame: CGRect, layout: DeskLayout) -> CGFloat {
+        let from = CGPoint(x: min(max(frame.midX, layout.walkRange.lowerBound), layout.walkRange.upperBound), y: 0)
+        let feet = pressTouch(from: from, icon: frame, groundY: layout.groundY).feet
+        return hypot(feet.x - from.x, feet.y - from.y)
     }
 
     /// 火柴人站在箱子上：離 icon 下方不遠就直接跳上去，否則先跳下箱子
@@ -2004,7 +2146,7 @@ final class DeskWorld {
             }
 
         case .restOnLine(let start, let hanging, let phase):
-            guard let current = trip, let map = lineMap, items.contains(where: { $0.id == current.item })
+            guard let current = trip, let map = lineMap, tripAnchorExists(current.item)
             else { return dropToGround(now: now) }
             if let slot = pendingPress, !current.forPress {
                 return pressFromLine(slot, node: current.route.end)
@@ -2050,7 +2192,15 @@ final class DeskWorld {
             if elapsed > (onIcon ? Self.iconSitUntil : 2.8) {
                 if let index = items.firstIndex(where: { $0.id == current.item }) { items[index].isDone = true }
                 // 下來的路線另外算：往下可以跳得比往上多，不一定原路回去
-                guard let down = map.tripDown(from: current.route.end) else { return dropToGround(now: now) }
+                guard let down = map.tripDown(from: current.route.end) else {
+                    // 上來的線被刪了，沒路下去：站得住的話自己跳下去
+                    guard !hanging, map.canStand(node: current.route.end) else { return dropToGround(now: now) }
+                    trip = nil
+                    lineSide = 0
+                    let toX = min(max(stickman.x + stickman.facing * 30, range.lowerBound), range.upperBound)
+                    activity = .leaveIcon(start: now, height: stickman.elevation, fromX: stickman.x, toX: toX)
+                    return
+                }
                 trip = LineTrip(item: current.item, route: down, returning: true)
                 beginLeg(0, now: now, range: range)
             }
@@ -2107,7 +2257,7 @@ final class DeskWorld {
 
         case .backToLine(let start, let from, let kind):
             guard let current = trip, let map = lineMap, let groundY = layout?.groundY,
-                  items.contains(where: { $0.id == current.item }) else { return dropToGround(now: now) }
+                  tripAnchorExists(current.item) else { return dropToGround(now: now) }
             let home = map.point(of: current.route.end)
             let to = CGPoint(x: home.x, y: max(0, groundY - home.y))
             let distance = hypot(to.x - from.x, to.y - from.y)
@@ -2220,7 +2370,7 @@ final class DeskWorld {
     /// 火柴人坐著的那條線還在
     private var isOnTripLine: Bool {
         guard let trip else { return false }
-        return items.contains { $0.id == trip.item }
+        return tripAnchorExists(trip.item)
     }
 
     /// 走到物件旁邊之後，依物件種類開始對應的動作
@@ -2262,7 +2412,11 @@ final class DeskWorld {
             // 回到和地面相接的地方：比較高就跳下來，否則直接走下來
             self.trip = nil
             lineSide = 0
-            if stickman.elevation > 8 {
+            if trip.stranded, stickman.elevation > 8 {
+                // 下去的路被刪掉了：從這裡跳回地面
+                let toX = min(max(stickman.x + stickman.facing * 30, range.lowerBound), range.upperBound)
+                activity = .leaveIcon(start: now, height: stickman.elevation, fromX: stickman.x, toX: toX)
+            } else if stickman.elevation > 8 {
                 var toX = stickman.x + stickman.facing * 16
                 if !range.contains(toX) { toX = stickman.x - stickman.facing * 16 }
                 activity = .hopOff(start: now, fromX: stickman.x,
