@@ -10,10 +10,13 @@ struct WorldView: View {
     var body: some View {
         TimelineView(.animation) { timeline in
             Canvas { context, _ in
+                // 火柴人畫的記號在最底下，物件和火柴人都蓋在上面
+                if world.mode == .sandbox { drawTally(in: &context) }
                 drawFadingStrokes(in: &context)
                 if world.mode == .challenge { drawHints(in: &context) }
                 drawItems(in: &context, held: false)
                 drawStickman(in: &context)
+                drawSleepMarks(in: &context)
                 if world.mode == .challenge { drawShield(in: &context) }
                 // 拿在手上的劍畫在火柴人前面
                 drawItems(in: &context, held: true)
@@ -121,17 +124,37 @@ struct WorldView: View {
         context.stroke(limbs, with: .color(.ink), style: inkStyle)
 
         let radius = StickmanSkeleton.headRadius
-        let head = Path(ellipseIn: CGRect(x: skeleton.head.x - radius, y: skeleton.head.y - radius,
+        // 搖頭時頭左右偏一點，眼睛偏得比較多，看起來像轉頭
+        let turn = stickman.headTurn
+        let headCenter = CGPoint(x: skeleton.head.x + turn * 1.2, y: skeleton.head.y)
+        let head = Path(ellipseIn: CGRect(x: headCenter.x - radius, y: headCenter.y - radius,
                                           width: radius * 2, height: radius * 2))
         context.fill(head, with: .color(.paper))
         context.stroke(head, with: .color(.ink), lineWidth: 3)
 
         // 兩個眼睛一起往視線方向偏移
         let gaze = stickman.gaze(from: skeleton.head)
-        let center = CGPoint(x: skeleton.head.x + gaze.dx * 2.6, y: skeleton.head.y + gaze.dy * 2.6)
-        for side in [-1.0, 1.0] {
-            let eye = CGRect(x: center.x + side * 2.3 - 1.3, y: center.y - 1.3, width: 2.6, height: 2.6)
-            context.fill(Path(ellipseIn: eye), with: .color(.ink))
+        // 視線和搖頭的偏移加起來不超過 eyeReach，眼睛才不會壓到頭的外框線
+        var eyeShift = CGVector(dx: gaze.dx * 2.6 + turn * 2.4, dy: gaze.dy * 2.6)
+        let shiftLength = hypot(eyeShift.dx, eyeShift.dy), eyeReach: CGFloat = 3.2
+        if shiftLength > eyeReach {
+            eyeShift = CGVector(dx: eyeShift.dx / shiftLength * eyeReach, dy: eyeShift.dy / shiftLength * eyeReach)
+        }
+        let center = CGPoint(x: headCenter.x + eyeShift.dx, y: headCenter.y + eyeShift.dy)
+        if stickman.eyesClosed {
+            // 閉著眼：兩條往下彎的短線
+            var lids = Path()
+            for side in [-1.0, 1.0] {
+                let x = center.x + side * 2.4
+                lids.move(to: CGPoint(x: x - 1.6, y: center.y))
+                lids.addQuadCurve(to: CGPoint(x: x + 1.6, y: center.y), control: CGPoint(x: x, y: center.y + 1.6))
+            }
+            context.stroke(lids, with: .color(.ink), style: StrokeStyle(lineWidth: 1.3, lineCap: .round))
+        } else {
+            for side in [-1.0, 1.0] {
+                let eye = CGRect(x: center.x + side * 2.3 - 1.3, y: center.y - 1.3, width: 2.6, height: 2.6)
+                context.fill(Path(ellipseIn: eye), with: .color(.ink))
+            }
         }
 
         // 對抗越激烈，眉毛壓得越低
@@ -144,6 +167,41 @@ struct WorldView: View {
             }
             context.stroke(brows, with: .color(.ink), style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
         }
+    }
+
+    /// 睡著時從頭上往上飄的 z：三個輪流出現，越往上越大、越淡
+    private func drawSleepMarks(in context: inout GraphicsContext) {
+        guard let start = world.sleepingSince else { return }
+        let head = world.stickman.skeleton(groundY: layout.groundY).head
+        let elapsed = CGFloat(world.now.timeIntervalSince(start))
+        let cycle: CGFloat = 2.4
+        // 往臉的反方向（頭頂那一側）飄
+        let away = -world.stickman.facing
+        for index in 0..<3 {
+            let t = (elapsed + CGFloat(index) * cycle / 3).truncatingRemainder(dividingBy: cycle) / cycle
+            let opacity = smoothstep(0, 0.15, t) * (1 - smoothstep(0.65, 1, t))
+            guard opacity > 0.01 else { continue }
+            let size = 5 + 4 * t
+            let middle = CGPoint(x: head.x + away * (6 + 10 * t) + 2 * sin(t * 6), y: head.y - 12 - 30 * t)
+            var z = Path()
+            z.move(to: CGPoint(x: middle.x - size / 2, y: middle.y - size / 2))
+            z.addLine(to: CGPoint(x: middle.x + size / 2, y: middle.y - size / 2))
+            z.addLine(to: CGPoint(x: middle.x - size / 2, y: middle.y + size / 2))
+            z.addLine(to: CGPoint(x: middle.x + size / 2, y: middle.y + size / 2))
+            context.stroke(z, with: .color(Color.ink.opacity(0.75 * opacity)),
+                           style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+        }
+    }
+
+    /// 離開好幾天時火柴人在桌布上畫的記號：比玩家的筆畫細、淡，像鉛筆
+    private func drawTally(in context: inout GraphicsContext) {
+        guard world.tallyCount > 0 else { return }
+        var marks = Path()
+        for stroke in TallyMarks.strokes(count: world.tallyCount, layout: layout) {
+            marks.addLines(stroke)
+        }
+        context.stroke(marks, with: .color(Color.ink.opacity(0.7)),
+                       style: StrokeStyle(lineWidth: 2.3, lineCap: .round, lineJoin: .round))
     }
 
     // MARK: 對抗模式

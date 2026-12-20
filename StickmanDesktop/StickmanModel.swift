@@ -25,6 +25,25 @@ enum StickmanAction: Equatable {
     case aim
     /// 沿著陡的線往上或往下爬。phase 隨著移動的距離增加，手腳輪流動。
     case climb(phase: CGFloat)
+    /// 坐在地上或線上，一腳伸直一腳屈起，後手撐地。time 是坐下之後的秒數，身體跟著呼吸起伏。
+    case sit(time: CGFloat)
+    /// 側躺睡覺，眼睛閉著。time 是經過的秒數，用來呼吸起伏。
+    case sleep(time: CGFloat)
+    /// 睡醒：先從躺著起身，再雙手往上伸懶腰，最後放下。time 是經過的秒數，整段 wakeDuration 秒。
+    case wake(time: CGFloat)
+    /// 舉起前手揮動。fromSitting 為 true 時，一開始從坐姿站起來。
+    case wave(time: CGFloat, fromSitting: Bool)
+    /// 搖頭：眼睛和頭左右擺。time 是經過的秒數，整段 headShakeDuration 秒。
+    case headShake(time: CGFloat)
+}
+
+extension StickmanAction {
+    /// 睡醒起身加伸懶腰的總長度
+    static let wakeDuration: CGFloat = 1.3
+    /// 搖頭的總長度：轉過去看、搖三下、停一下
+    static let headShakeDuration: CGFloat = 1.1
+    /// 從坐姿站起來要多久
+    static let riseDuration: CGFloat = 0.4
 }
 
 /// 火柴人的身體：位置、朝向和姿勢。要做什麼由 DeskWorld 決定，這裡只負責做出來。
@@ -114,6 +133,34 @@ final class StickmanModel {
             action = newAction
             wantsAction = true
         }
+    }
+
+    /// 直接換成這個動作的姿勢，不從原本的姿勢慢慢變過去。
+    /// App 打開時火柴人「本來就」坐著或睡著，不能讓玩家看到它坐下去或躺下去。
+    func snapAction(_ newAction: StickmanAction) {
+        action = newAction
+        wantsAction = true
+        actionAmount = 1
+        walkAmount = 0
+        runAmount = 0
+    }
+
+    /// 眼睛閉著：睡覺時，以及剛醒來起身的前一小段
+    var eyesClosed: Bool {
+        guard actionAmount > 0.5 else { return false }
+        switch action {
+        case .sleep: return true
+        case .wake(let time): return time < 0.3
+        default: return false
+        }
+    }
+
+    /// 搖頭時頭和眼睛往左右偏的量，-1...1。沒在搖頭時是 0。
+    var headTurn: CGFloat {
+        guard case .headShake(let time) = action else { return 0 }
+        // 前 0.15 秒先轉過去看，最後 0.15 秒停住
+        let envelope = smoothstep(0.1, 0.25, time) * (1 - smoothstep(0.8, 0.95, time))
+        return sin((time - 0.15) * 2 * .pi * 3.4) * envelope * actionAmount
     }
 
     /// 每格最後呼叫，更新各種補間的進度
@@ -304,6 +351,37 @@ final class StickmanModel {
             pose.frontShin = pose.frontThigh - 1.2
             pose.backThigh = 0.95 + 0.35 * reach
             pose.backShin = pose.backThigh - 1.2
+
+        case .sit(let time):
+            pose = StickmanPose.sitting(breath: sin(time * 2))
+
+        case .sleep(let time):
+            pose = StickmanPose.lying(breath: sin(time * 1.6))
+
+        case .wake(let time):
+            // 0～0.45 秒從躺著起身，接著伸懶腰到 1.0 秒，最後 0.3 秒把手放下
+            let rise = smoothstep(0, 0.45, time)
+            let lower = smoothstep(1.0, StickmanAction.wakeDuration, time)
+            let stretch = StickmanPose.stretching.blended(with: base, amount: lower)
+            pose = StickmanPose.lying(breath: 0).blended(with: stretch, amount: rise)
+
+        case .wave(let time, let fromSitting):
+            var waving = base
+            // 前手舉高，前臂左右擺
+            let arm = smoothstep(0, 0.25, time)
+            waving.lean = 0
+            waving.frontUpperArm = lerp(base.frontUpperArm, 2.35, arm)
+            waving.frontForearm = lerp(base.frontForearm, 2.75 + 0.5 * sin(time * 11), arm)
+            if fromSitting {
+                let rise = smoothstep(0, StickmanAction.riseDuration, time)
+                pose = StickmanPose.sitting(breath: 0).blended(with: waving, amount: rise)
+            } else {
+                pose = waving
+            }
+
+        case .headShake:
+            // 身體不動，頭的擺動由 headTurn 給畫面
+            pose.lean = 0.04
         }
         return pose
     }

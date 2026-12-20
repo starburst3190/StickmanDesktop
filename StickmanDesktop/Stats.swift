@@ -13,6 +13,9 @@ final class StatsStore {
     private(set) var strokes: Int
     /// 第一次打開 App 的時間（這個紀錄加入之後的第一次）
     let firstOpen: Date
+    /// 最近一次確定 App 還開著的時間：離開 App 時寫一次，開著的時候每隔幾秒寫一次。
+    /// 下次打開時用它算離開了多久。從來沒寫過是 nil（第一次打開）。
+    private(set) var lastSeen: Date?
 
     private let defaults: UserDefaults?
 
@@ -20,6 +23,7 @@ final class StatsStore {
     private static let secondsKey = "statsSeconds"
     private static let strokesKey = "statsStrokes"
     private static let firstOpenKey = "statsFirstOpen"
+    private static let lastSeenKey = "statsLastSeen"
 
     /// 命令列的測試程式沒有 bundle，這時不存檔，才不會寫到使用者的設定裡
     static var standard: UserDefaults? {
@@ -37,6 +41,12 @@ final class StatsStore {
             firstOpen = now
             defaults?.set(now, forKey: Self.firstOpenKey)
         }
+        lastSeen = defaults?.object(forKey: Self.lastSeenKey) as? Date
+    }
+
+    func recordSeen(_ date: Date) {
+        lastSeen = date
+        defaults?.set(date, forKey: Self.lastSeenKey)
     }
 
     func recordStroke() {

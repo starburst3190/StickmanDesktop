@@ -64,7 +64,29 @@ final class DeskWorld {
 
         static let openTime: TimeInterval = 0.4
         static let closeTime: TimeInterval = 0.4
+
+        /// 這個面板顯示什麼
+        var feature: IconFeature { DeskWorld.iconFeatures[slot] ?? .stats }
     }
+
+    /// 有作用的 icon 點開之後顯示的內容
+    enum IconFeature {
+        /// 「收藏」：累計的紀錄
+        case stats
+        /// 「時鐘」：上次離開多久，以及假裝離開了多久
+        case away
+        /// 「筆記」：這個 App 的由來
+        case story
+    }
+
+    /// 在沙盒裡點了會讓火柴人去按的 icon（格線上的位置）和按到之後打開的面板。其他 icon 點了只會晃一下。
+    static let iconFeatures: [Int: IconFeature] = [
+        0: .story,
+        5: .away,
+        AppIcon.grid.count - 1: .stats,
+    ]
+    /// 「收藏」那一格
+    static let pressableSlot = AppIcon.grid.count - 1
 
     private(set) var panel: IconPanel?
     /// 玩家點了這一格的 icon，火柴人還沒按到
@@ -74,8 +96,49 @@ final class DeskWorld {
     /// 這一場已經記進場數了
     @ObservationIgnored private var gameCounted = false
 
-    /// 點了火柴人會去按的 icon。目前只有最後一格「收藏」。
-    static let pressableSlot = AppIcon.grid.count - 1
+    // MARK: 離開多久
+
+    /// 上一次離開 App 的時間，回到 App 時從紀錄讀出來。之後每隔幾秒寫入的時間不影響它。
+    /// 這次打開之前沒有紀錄（第一次打開）是 nil。
+    private(set) var lastLeft: Date?
+    /// 上一次離開了多久（秒）
+    private(set) var lastAway: TimeInterval?
+    /// 時鐘面板上選的「假裝離開了多久」。只在這次打開時有效，不存起來。
+    private(set) var pretendAway: PretendAway = .real
+    /// 火柴人在桌布上畫的記號數
+    private(set) var tallyCount = 0
+    /// 這次打開時真正離開的時間（不到 5 分鐘的那幾次不算）。選「實際」時照它重新反應一次。
+    @ObservationIgnored private var realAway: TimeInterval = 0
+    /// 真正離開的時間得到的記號數。假裝的時間不改它。
+    @ObservationIgnored private var realTally = 0
+    /// App 剛打開或剛回到前景，下一次 update 要先算離開了多久，之後才能寫入現在的時間
+    @ObservationIgnored private var awayCheckPending = true
+    /// App 在前景。不在前景時不寫入時間，也不算離開多久。
+    @ObservationIgnored private var isActive = true
+    /// 上一次寫入「最近還開著」的時間
+    @ObservationIgnored private var lastSeenWrite: Date = .distantPast
+    /// 開著的時候每隔這麼久寫一次現在的時間，App 被直接關掉時也有接近的紀錄
+    private let lastSeenInterval: TimeInterval = 5
+    /// 坐著被發現之後，過這麼久才注意到玩家、站起來
+    private let noticeDelay: TimeInterval = 1.0
+    /// 站起來或醒來之後揮手多久
+    private let greetDuration: TimeInterval = 1.5
+    /// 睡著之後沒被碰到，過這麼久自己醒來
+    private let sleepTimeout: TimeInterval = 4
+    /// 在線上揮完手之後，照平常停在線上的流程再停多久才下來（平常停 2.8 秒，前 1.4 秒是歡呼）
+    private let restAfterGreet: TimeInterval = 1.4
+
+    // MARK: 點了沒作用的 icon
+
+    /// 沒作用的 icon 被點時晃動的幅度（點）。比火柴人按到時（4）大一點。
+    private let refuseShake: CGFloat = 6
+    /// dock 上四個 icon 左右晃動的位移。格線上的 icon 由 ChallengeGame 管。
+    private(set) var dockShakes: [CGFloat] = Array(repeating: 0, count: AppIcon.dock.count)
+    @ObservationIgnored private var dockShakeAmounts: [CGFloat] = Array(repeating: 0, count: AppIcon.dock.count)
+    @ObservationIgnored private var dockShakeClock: CGFloat = 0
+    /// 火柴人開始搖頭的時間，以及在看哪裡
+    @ObservationIgnored private var headShakeStart: Date = .distantPast
+    @ObservationIgnored private var headShakeTarget: CGPoint = .zero
     /// 離 icon 下方這麼近就起跳，不用走到正下方
     private let pressRunUp: CGFloat = 50
     /// 點了 icon 之後最多等多久（再加上路程的時間）
@@ -166,6 +229,14 @@ final class DeskWorld {
         case leaveIcon(start: Date, height: CGFloat, fromX: CGFloat, toX: CGFloat)
         /// 碰完回到線上原本站的地方。from 是碰到 icon 時的位置。
         case backToLine(start: Date, from: CGPoint, kind: PressKind)
+        /// App 打開時被發現坐著。node 是坐在線上的哪個節點，坐在 dock 上是 nil。
+        case sit(start: Date, node: Int?)
+        /// 注意到玩家，揮手。fromSitting 表示是從坐著站起來的。
+        case greet(start: Date, node: Int?, fromSitting: Bool)
+        /// 在 dock 上睡覺
+        case sleep(start: Date)
+        /// 醒來、起身、伸懶腰
+        case wake(start: Date)
     }
 
     /// 玩家的槍射出的子彈
@@ -265,9 +336,16 @@ final class DeskWorld {
             fingerDown = true
             liveStroke = []
             liveStrokeLength = 0
-            if panel != nil {
-                // 面板開著時，碰任何地方都是關閉，不畫也不抓
-                closePanel()
+            // 睡著時碰一下就醒來，這一下照常有作用
+            if case .sleep = activity { activity = .wake(start: now) }
+            if let panel {
+                // 面板開著時，碰到面板上的按鈕是按下去，碰其他地方是關閉。都不畫也不抓。
+                if panel.closing == nil, panel.feature == .away, let layout,
+                   let choice = PretendAway.allCases.indices.first(where: { layout.awayChoiceFrame($0).contains(point) }) {
+                    choosePretend(PretendAway.allCases[choice], layout: layout)
+                } else {
+                    closePanel()
+                }
                 touch = .spent
                 return
             }
@@ -373,11 +451,17 @@ final class DeskWorld {
                     clearArmedUntil = now.addingTimeInterval(3)
                 }
             } else if let layout, let start = points.first, mode == .sandbox,
-                      layout.iconFrame(slot: Self.pressableSlot).contains(start) {
-                requestPress(Self.pressableSlot)
+                      let slot = Self.iconFeatures.keys.first(where: { layout.iconFrame(slot: $0).contains(start) }) {
+                requestPress(slot)
+            } else if let layout, let start = points.first, mode == .sandbox,
+                      let slot = AppIcon.grid.indices.first(where: { layout.iconFrame(slot: $0).contains(start) }) {
+                refuse(gridSlot: slot, dockIndex: nil, at: start)
+            } else if let layout, let start = points.first, mode == .sandbox,
+                      let index = AppIcon.dock.indices.first(where: { layout.dockIconFrame($0).contains(start) }) {
+                refuse(gridSlot: nil, dockIndex: index, at: start)
             } else {
                 // 只是點一下或按著不動：多看一會兒
-                watchFingerUntil = Date.now.addingTimeInterval(1.5)
+                watchFingerUntil = now.addingTimeInterval(1.5)
             }
             return
         }
@@ -391,7 +475,7 @@ final class DeskWorld {
             if let item = game.makeItem(points: points, kind: StrokeClassifier.classify(points)) {
                 items.append(item)
             } else {
-                fadingStrokes.append(FadingStroke(points: points, start: .now))
+                fadingStrokes.append(FadingStroke(points: points, start: now))
             }
             return
         }
@@ -519,8 +603,64 @@ final class DeskWorld {
             if let trip { pressFromLine(slot, node: trip.route.end) }
         case .onTop:
             pressFromPerch(slot, range: layout.walkRange)
+        case .sit(_, let node), .greet(_, let node, _):
+            // 坐著或正在揮手：站起來直接去按
+            stickman.setAction(.none)
+            if node != nil, let trip {
+                pressFromLine(slot, node: trip.route.end)
+            } else {
+                pressFromGround(slot)
+            }
+        case .sleep, .wake:
+            // 點下去那一下已經把它叫醒了
+            stickman.setAction(.none)
+            pressFromGround(slot)
         case .hopOn, .hopOff, .mountLine, .lineJump, .flinch, .drop, .pressIcon, .leaveIcon, .backToLine:
             break
+        }
+    }
+
+    /// 玩家點了沒有作用的 icon：icon 晃一下。火柴人站著或走著時轉過去看它、搖頭，不會走過去，也不開面板。
+    /// 正在跳、掉下來、被打到或在按 icon 這些動作中間時只晃 icon。
+    private func refuse(gridSlot: Int?, dockIndex: Int?, at point: CGPoint) {
+        if let gridSlot { game.nudgeIcon(slot: gridSlot, amount: refuseShake) }
+        if let dockIndex, dockShakeAmounts.indices.contains(dockIndex) { dockShakeAmounts[dockIndex] = refuseShake }
+        guard canShakeHead else { return }
+        // 停下來看著 icon 的方式和看手指一樣：走路、走線、等著玩東西的動作都會先停住
+        watchFingerUntil = now.addingTimeInterval(TimeInterval(StickmanAction.headShakeDuration))
+        headShakeStart = now
+        headShakeTarget = point
+    }
+
+    /// 現在的動作可以停下來搖頭：站在地上、線上不陡的地方或箱子上，而且沒有在做別的動作
+    private var canShakeHead: Bool {
+        switch activity {
+        case .wander, .approach, .toLine, .onTop:
+            return true
+        case .onLine(let leg, let distance):
+            guard let trip, let map = lineMap, trip.route.legs.indices.contains(leg),
+                  case .along(let line, _, _) = trip.route.legs[leg], map.paths.indices.contains(line) else { return false }
+            return map.paths[line].steepness(at: distance) < 0.5
+        case .restOnLine(_, let hanging, _):
+            return !hanging
+        case .kick, .push, .hopOn, .hopOff, .flinch, .mountLine, .lineJump, .drop, .toIcon, .pressIcon, .leaveIcon,
+             .backToLine, .sit, .greet, .sleep, .wake:
+            return false
+        }
+    }
+
+    /// 搖頭還沒結束
+    private var isShakingHead: Bool {
+        now.timeIntervalSince(headShakeStart) < TimeInterval(StickmanAction.headShakeDuration)
+    }
+
+    /// dock 上 icon 的晃動，和格線上的 icon 用一樣的衰減和頻率
+    private func stepDockShakes(dt: CGFloat) {
+        dockShakeClock += dt
+        for index in dockShakeAmounts.indices where dockShakeAmounts[index] > 0 || dockShakes[index] != 0 {
+            let amount = max(0, dockShakeAmounts[index] - 12 * dt)
+            dockShakeAmounts[index] = amount
+            dockShakes[index] = amount * sin(dockShakeClock * 55)
         }
     }
 
@@ -629,6 +769,139 @@ final class DeskWorld {
 
     private func closePanel() {
         if panel?.closing == nil { panel?.closing = now }
+    }
+
+    // MARK: 離開多久
+
+    /// App 離開前景時呼叫（切到別的 App、回到主畫面、拉下控制中心）：記下現在的時間。
+    /// 打開後還沒算過離開多久時不寫，否則會蓋掉上次離開的時間。
+    func appWillResignActive(now: Date) {
+        if !awayCheckPending {
+            stats.recordSeen(now)
+            lastSeenWrite = now
+        }
+        isActive = false
+        awayCheckPending = true
+    }
+
+    /// App 回到前景時呼叫。下一次 update 會先算離開了多久。
+    func appDidBecomeActive() {
+        isActive = true
+    }
+
+    /// 每格呼叫：剛回到前景時先算離開了多久，之後每隔 lastSeenInterval 秒記下現在的時間
+    private func stepAwayClock(now: Date, layout: DeskLayout) {
+        guard isActive else { return }
+        if awayCheckPending {
+            awayCheckPending = false
+            // 先比對，再寫入：寫入會蓋掉上次離開的時間
+            evaluateReturn(now: now, layout: layout)
+        } else if now.timeIntervalSince(lastSeenWrite) < lastSeenInterval {
+            return
+        }
+        stats.recordSeen(now)
+        lastSeenWrite = now
+    }
+
+    /// 回到 App：依離開多久決定火柴人的反應。只在沙盒；對抗模式中回來什麼都不做。
+    private func evaluateReturn(now: Date, layout: DeskLayout) {
+        guard let last = stats.lastSeen, mode == .sandbox else { return }
+        let away = now.timeIntervalSince(last)
+        lastLeft = last
+        lastAway = max(0, away)
+        // 不到 5 分鐘（或時間被往回調）什麼都不變，包括正在坐著、睡著的火柴人和桌布上的記號
+        guard AwayBracket(away: away) != .none else { return }
+        realAway = away
+        realTally = TallyMarks.count(away: away)
+        pretendAway = .real
+        tallyCount = realTally
+        react(to: away, now: now, layout: layout)
+    }
+
+    /// 時鐘面板上選了一個假裝的時間：只記在記憶體，關掉面板，照那個時間重新反應一次。
+    /// 「實際」回到這次真正離開的時間。
+    private func choosePretend(_ choice: PretendAway, layout: DeskLayout) {
+        pretendAway = choice
+        closePanel()
+        let away = choice.seconds ?? realAway
+        tallyCount = choice == .real ? realTally : TallyMarks.count(away: away)
+        react(to: away, now: now, layout: layout)
+    }
+
+    /// 火柴人照離開的時間擺好：坐在最高的地方，或在 dock 上睡著。不到 5 分鐘不動它。
+    private func react(to away: TimeInterval, now: Date, layout: DeskLayout) {
+        let bracket = AwayBracket(away: away)
+        guard bracket != .none else { return }
+        // 原本在做的事都不算了。正在收合的面板讓它收完。
+        if panel?.closing == nil { panel = nil }
+        pendingPress = nil
+        pressDeadline = .distantFuture
+        trip = nil
+        lineSide = 0
+        wanderTarget = nil
+        watchFingerUntil = .distantPast
+        headShakeStart = .distantPast
+        let range = layout.walkRange
+        // dock 上的位置：畫面中間，左邊留給記號
+        let restX = min(max(layout.size.width / 2, range.lowerBound), range.upperBound)
+
+        switch bracket {
+        case .none:
+            return
+        case .sitting:
+            if let node = sittingNode(), let map = lineMap,
+               let here = map.trip(from: node, toAny: [(node, 0)]) {
+                // 坐在線上：路線只有終點一個點，之後照平常停在線上的流程從這裡走下來
+                let point = map.point(of: node)
+                trip = LineTrip(item: map.lineID(of: node), route: here, returning: false)
+                stickman.place(x: point.x, elevation: max(0, layout.groundY - point.y))
+                stickman.face(toward: layout.size.width / 2)
+                activity = .sit(start: now, node: node)
+            } else {
+                stickman.place(x: restX)
+                stickman.face(direction: -1)
+                activity = .sit(start: now, node: nil)
+            }
+            stickman.snapAction(.sit(time: 0))
+        case .asleep:
+            // 頭朝左邊的記號，像是畫完就睡著了
+            stickman.place(x: restX)
+            stickman.face(direction: -1)
+            activity = .sleep(start: now)
+            stickman.snapAction(.sleep(time: 0))
+        }
+    }
+
+    /// 坐著被發現的地方：從地面走得到的線上，最高、站得住（不陡）的點。沒有這種點回傳 nil（坐在 dock 上）。
+    /// 走不回地面的點不選，否則揮完手只能直接掉下來。
+    private func sittingNode() -> Int? {
+        guard let map = lineMap, let layout else { return nil }
+        let reachable = map.reachable
+        let candidates = map.perches.filter { perch in
+            reachable.contains(map.lineID(of: perch.node)) && map.isReachable(node: perch.node)
+                && perch.point.y < layout.groundY - 4
+        }
+        let sorted = candidates.sorted { $0.point.y < $1.point.y }
+        return (sorted.first { map.tripDown(from: $0.node) != nil } ?? sorted.first)?.node
+    }
+
+    /// 回到 App 之後的反應進行到哪裡。不在反應中是 nil。畫面不用它，給測試程式檢查。
+    enum Greeting { case sitting, waving, asleep, waking }
+
+    var greeting: Greeting? {
+        switch activity {
+        case .sit: return .sitting
+        case .greet: return .waving
+        case .sleep: return .asleep
+        case .wake: return .waking
+        default: return nil
+        }
+    }
+
+    /// 正在睡覺時，從什麼時候開始睡的（畫 z 用）
+    var sleepingSince: Date? {
+        if case .sleep(let start) = activity { return start }
+        return nil
     }
 
     /// point 是不是在模式切換、時間暫停或重畫按鈕上。按在按鈕上不會抓起旁邊的東西。
@@ -1124,10 +1397,15 @@ final class DeskWorld {
         clearNotices()
         stickman.isHoldingSword = false
         stickman.setAction(.none)
+        // 坐著、睡著或搖頭到一半也一樣結束
         activity = .wander
         wanderTarget = nil
         lineSide = 0
         trip = nil
+        headShakeStart = .distantPast
+        // dock 的晃動只在沙盒裡更新，切換時歸零，免得停在歪的位置
+        dockShakeAmounts = dockShakeAmounts.map { _ in 0 }
+        dockShakes = dockShakes.map { _ in 0 }
         let range = layout.walkRange
         let x = min(max(stickman.x, range.lowerBound), range.upperBound)
         stickman.place(x: x)
@@ -1139,7 +1417,7 @@ final class DeskWorld {
             items = sandboxStash
             sandboxStash = []
             stickman.anger = 0
-            restUntil = Date.now.addingTimeInterval(0.6)
+            restUntil = now.addingTimeInterval(0.6)
         }
     }
 
@@ -1162,7 +1440,7 @@ final class DeskWorld {
         case .kick(let item, _, _), .push(let item, _), .hopOn(let item, _, _), .onTop(let item, _):
             return item == id
         case .wander, .approach, .hopOff, .flinch, .toLine, .mountLine, .onLine, .lineJump, .restOnLine, .drop,
-             .toIcon, .pressIcon, .leaveIcon, .backToLine:
+             .toIcon, .pressIcon, .leaveIcon, .backToLine, .sit, .greet, .sleep, .wake:
             return false
         }
     }
@@ -1182,6 +1460,8 @@ final class DeskWorld {
             isPlaced = true
             restoreSandbox(layout: layout)
         }
+        // 放在暫停和對抗模式的提早結束之前：任何模式都要記下時間
+        stepAwayClock(now: now, layout: layout)
 
         fadingStrokes.removeAll { now.timeIntervalSince($0.start) > FadingStroke.duration }
         blasts.removeAll { now.timeIntervalSince($0.start) > Blast.duration }
@@ -1205,7 +1485,9 @@ final class DeskWorld {
         fireHeldGun(dt: dt)
         let walls = layout.dockFrame.minX...layout.dockFrame.maxX
         for index in items.indices {
-            items[index].step(dt: dt, groundY: layout.groundY, walls: walls)
+            // 落地的物件只能待在 dock 上緣平的部分
+            items[index].step(dt: dt, groundY: layout.groundY, walls: walls,
+                              floor: layout.floorRange, cornerHeight: layout.dockCurveInset)
         }
         for index in items.indices where items[index].keepGripDown() {
             // 筆跡上下翻了，抓握點也要跟著翻，槍才不會跳一下
@@ -1245,6 +1527,7 @@ final class DeskWorld {
         }
 
         game.updateIdle(dt: dt)
+        stepDockShakes(dt: dt)
         if let closing = panel?.closing, now.timeIntervalSince(closing) >= IconPanel.closeTime { panel = nil }
         if let slot = pendingPress, now > pressDeadline { openPanel(slot) }
 
@@ -1255,12 +1538,19 @@ final class DeskWorld {
         let showRing = fingerDown && isDrawing && liveStrokeLength < StrokeClassifier.minimumLength
         ringOpacity += ((showRing ? 1 : 0) - ringOpacity) * min(1, 10 * dt)
 
-        updateActivity(now: now, dt: dt, range: range, isWatchingFinger: isWatchingFinger)
+        updateActivity(now: now, dt: dt, range: range, floor: layout.floorRange, isWatchingFinger: isWatchingFinger)
+        if isShakingHead, canShakeHead {
+            // 點了沒作用的 icon：原本的動作停著（看手指的規則），轉過去看著它搖頭
+            stickman.face(toward: headShakeTarget.x)
+            stickman.watch(headShakeTarget)
+            stickman.setAction(.headShake(time: CGFloat(now.timeIntervalSince(headShakeStart))))
+        }
 
         stickman.finishFrame(dt: dt)
     }
 
-    private func updateActivity(now: Date, dt: CGFloat, range: ClosedRange<CGFloat>, isWatchingFinger: Bool) {
+    private func updateActivity(now: Date, dt: CGFloat, range: ClosedRange<CGFloat>, floor: ClosedRange<CGFloat>,
+                                isWatchingFinger: Bool) {
         switch activity {
         case .wander:
             stickman.setAction(.none)
@@ -1268,7 +1558,7 @@ final class DeskWorld {
                 pressFromGround(slot)
             } else if let panel, panel.closing == nil, let layout {
                 // 面板開著：站著看它
-                let frame = layout.panelFrame
+                let frame = layout.panelFrame(for: panel.feature)
                 stickman.face(toward: frame.midX)
                 stickman.watch(CGPoint(x: frame.midX, y: frame.midY))
                 wanderTarget = nil
@@ -1348,8 +1638,8 @@ final class DeskWorld {
             let direction = stickman.facing
             let nextX = stickman.x + direction * 30 * dt
             let nextBoxX = nextX + direction * item.standOffset
-            let boxFits = nextBoxX - item.halfWidth >= range.lowerBound - 18
-                && nextBoxX + item.halfWidth <= range.upperBound + 18
+            let boxFits = nextBoxX - item.halfWidth >= floor.lowerBound
+                && nextBoxX + item.halfWidth <= floor.upperBound
             if now.timeIntervalSince(start) > 2.2 || !boxFits {
                 activity = .hopOn(item: id, start: now, fromX: stickman.x)
             } else {
@@ -1502,8 +1792,9 @@ final class DeskWorld {
             if let panel, panel.closing == nil, let layout, !hanging {
                 // 面板開著：站在線上看它，關掉之後才下去
                 stickman.setAction(.none)
-                stickman.face(toward: layout.panelFrame.midX)
-                stickman.watch(CGPoint(x: layout.panelFrame.midX, y: layout.panelFrame.midY))
+                let frame = layout.panelFrame(for: panel.feature)
+                stickman.face(toward: frame.midX)
+                stickman.watch(CGPoint(x: frame.midX, y: frame.midY))
                 activity = .restOnLine(start: now.addingTimeInterval(-1.4), hanging: false, phase: phase)
                 return
             }
@@ -1649,7 +1940,48 @@ final class DeskWorld {
                 stickman.place(x: lerp(fromX, toX, t),
                                elevation: lerp(height, 0, t) + 12 * sin(progress * .pi))
             }
+
+        case .sit(let start, let node):
+            // 坐的那條線不見了：掉下來
+            if node != nil, !isOnTripLine { return dropToGround(now: now) }
+            let elapsed = now.timeIntervalSince(start)
+            stickman.setAction(.sit(time: CGFloat(elapsed)))
+            if elapsed >= noticeDelay {
+                activity = .greet(start: now, node: node, fromSitting: true)
+            }
+
+        case .greet(let start, let node, let fromSitting):
+            if node != nil, !isOnTripLine { return dropToGround(now: now) }
+            let elapsed = now.timeIntervalSince(start)
+            stickman.setAction(.wave(time: CGFloat(elapsed), fromSitting: fromSitting))
+            if elapsed >= greetDuration {
+                stickman.setAction(.none)
+                if node != nil {
+                    // 揮完手照平常停在線上的流程，停一下之後沿著線走回地面
+                    activity = .restOnLine(start: now.addingTimeInterval(-restAfterGreet), hanging: false, phase: 0)
+                } else {
+                    finish(now: now, rest: 0.4)
+                }
+            }
+
+        case .sleep(let start):
+            let elapsed = now.timeIntervalSince(start)
+            stickman.setAction(.sleep(time: CGFloat(elapsed)))
+            if elapsed >= sleepTimeout { activity = .wake(start: now) }
+
+        case .wake(let start):
+            let elapsed = now.timeIntervalSince(start)
+            stickman.setAction(.wake(time: CGFloat(elapsed)))
+            if elapsed >= TimeInterval(StickmanAction.wakeDuration) {
+                activity = .greet(start: now, node: nil, fromSitting: false)
+            }
         }
+    }
+
+    /// 火柴人坐著的那條線還在
+    private var isOnTripLine: Bool {
+        guard let trip else { return false }
+        return items.contains { $0.id == trip.item }
     }
 
     /// 走到物件旁邊之後，依物件種類開始對應的動作

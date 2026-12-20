@@ -359,8 +359,11 @@ struct DeskItem: Identifiable {
 
     // MARK: 物理
 
-    /// 重力、落地、彈跳。walls 是物件中心可以到達的 x 範圍的外框。
-    mutating func step(dt: CGFloat, groundY: CGFloat, walls: ClosedRange<CGFloat>) {
+    /// 重力、落地、彈跳。walls 是物件在半空中可以到達的 x 範圍的外框。
+    /// floor 是地面上平的部分：離地不到 cornerHeight 時，範圍從 walls 逐漸縮到 floor，
+    /// 物件落地後不會停在 dock 兩端的圓角上。
+    mutating func step(dt: CGFloat, groundY: CGFloat, walls: ClosedRange<CGFloat>,
+                       floor: ClosedRange<CGFloat>? = nil, cornerHeight: CGFloat = 0) {
         guard holder == .none, !isResting else { return }
         defer { if isResting { isThreat = false } }
 
@@ -369,8 +372,10 @@ struct DeskItem: Identifiable {
         position.y += velocity.dy * dt
 
         let floorY = groundY - halfHeight
-        let minX = walls.lowerBound + halfWidth
-        let maxX = max(minX, walls.upperBound - halfWidth)
+        let inner = floor ?? walls
+        let share = cornerHeight > 0 ? min(max(1 - (floorY - position.y) / cornerHeight, 0), 1) : 1
+        let minX = walls.lowerBound + (inner.lowerBound - walls.lowerBound) * share + halfWidth
+        let maxX = max(minX, walls.upperBound + (inner.upperBound - walls.upperBound) * share - halfWidth)
 
         switch shape {
         case .ball(let radius):

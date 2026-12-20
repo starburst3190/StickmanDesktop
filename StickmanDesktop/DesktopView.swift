@@ -18,8 +18,9 @@ struct DesktopView: View {
                                     safeBottom: insets.bottom)
             ZStack(alignment: .topLeading) {
                 WallpaperView()
-                IconGridView(layout: layout, game: world.game, hiddenSlot: world.panel?.slot)
-                DockView(layout: layout, icons: AppIcon.dock)
+                IconGridView(layout: layout, game: world.game, hiddenSlot: world.panel?.slot,
+                             dotSlots: world.mode == .sandbox ? Set(DeskWorld.iconFeatures.keys) : [])
+                DockView(layout: layout, icons: AppIcon.dock, shakes: world.dockShakes)
                 StatusBarView(layout: layout, game: world.game,
                               pauseInk: world.isPaused ? world.pauseInk : nil,
                               shake: world.inkOutCount)
@@ -46,9 +47,13 @@ struct DesktopView: View {
             if !touching { world.fingerLifted() }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active {
+            if phase == .active {
+                world.appDidBecomeActive()
+            } else {
                 world.fingerCancelled()
                 world.saveSandbox()
+                // 記下離開的時間，下次回來時算離開了多久
+                world.appWillResignActive(now: .now)
             }
         }
         .statusBarHidden()

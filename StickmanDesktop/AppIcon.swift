@@ -179,4 +179,6 @@ extension Color {
     /// 預告、警示用的紅色
     static let warning = Color(hex: 0xD8452F)
     static let paper = Color(hex: 0xF4EFE4)
+    /// icon 名稱前面「這裡有東西」的小圓點
+    static let newDot = Color(hex: 0x2F86E8)
 }
