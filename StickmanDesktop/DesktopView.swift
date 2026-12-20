@@ -3,8 +3,6 @@ import SwiftUI
 /// 整個桌面：桌布、icon、dock、狀態列，以及會動的火柴人和物件
 struct DesktopView: View {
     @State private var world = DeskWorld()
-    /// 手指按著時為 true。手勢結束或被系統取消時會自動變回 false。
-    @GestureState private var isTouching = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
 
@@ -35,22 +33,20 @@ struct DesktopView: View {
                 IconPanelView(layout: layout, world: world)
                 WelcomeView(layout: layout, world: world)
                 BannerView(layout: layout, world: world)
+                // 整個畫面共用一個觸控層：短的是點一下，長的是畫一筆
+                TouchSurface(
+                    moved: { point, time in
+                        world.fingerMoved(to: point, eventTime: Date(timeIntervalSinceReferenceDate: time))
+                    },
+                    lifted: { world.fingerLifted() }
+                )
+                .frame(width: layout.size.width, height: layout.size.height)
             }
             .frame(width: layout.size.width, height: layout.size.height)
-            .contentShape(Rectangle())
-            // 整個畫面共用一個手勢：短的是點一下，長的是畫一筆
-            .gesture(
-                DragGesture(minimumDistance: 0, coordinateSpace: .local)
-                    .onChanged { value in world.fingerMoved(to: value.location) }
-                    .updating($isTouching) { _, state, _ in state = true }
-            )
             .ignoresSafeArea()
         }
         // 長按畫好的東西、選取成立時震動一下
         .sensoryFeedback(.impact(weight: .medium), trigger: world.selectionCount)
-        .onChange(of: isTouching) { _, touching in
-            if !touching { world.fingerLifted() }
-        }
         // 影片面板的「在 YouTube 看」：交給系統打開（有 YouTube App 就用 App）
         .onChange(of: world.linkToOpen) { _, url in
             guard let url else { return }

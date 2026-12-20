@@ -312,12 +312,12 @@ final class DeskWorld {
         var closing: Date?
     }
     /// 按住不動多久算長按
-    static let longPressDelay: TimeInterval = 0.45
+    static let longPressDelay: TimeInterval = 0.3
     /// 選取時放大和取消時縮回去的時間
     static let selectionOpenTime: TimeInterval = 0.18
     static let selectionCloseTime: TimeInterval = 0.15
     /// 長按時手指可以晃多少點
-    private let longPressSlop: CGFloat = 8
+    private let longPressSlop: CGFloat = 12
     /// 手指離筆畫多近才算按在它上面
     private let pressHitRadius: CGFloat = 16
     private(set) var selection: Selection?
@@ -325,6 +325,8 @@ final class DeskWorld {
     private(set) var selectionCount = 0
     /// 正在等長按成立的東西：按下的時間和位置
     @ObservationIgnored private var pressCandidate: (id: UUID, start: Date, point: CGPoint)?
+    /// 這次按下時：觸控事件發生和 App 收到時的開機後秒數（量長按在手機上實際花多久，記在 log 裡）
+    @ObservationIgnored private var touchDownTimes: (event: TimeInterval, received: TimeInterval)?
     /// 所有固定的線連成的路線圖。線有增減時重算。
     @ObservationIgnored private var lineMap: LineMap?
     /// 從地面走得到的線
@@ -394,8 +396,12 @@ final class DeskWorld {
 
     // MARK: 手指輸入
 
-    func fingerMoved(to point: CGPoint) {
+    /// eventTime 是觸控事件發生的時間（UITouch.timestamp，從開機算起），只用來記 log
+    func fingerMoved(to point: CGPoint, eventTime: Date? = nil) {
         fingerPoint = point
+        if !fingerDown, let eventTime {
+            touchDownTimes = (eventTime.timeIntervalSinceReferenceDate, ProcessInfo.processInfo.systemUptime)
+        }
         if fingerDown, let candidate = pressCandidate,
            hypot(point.x - candidate.point.x, point.y - candidate.point.y) > longPressSlop {
             // 手指移動了：是畫線或拖東西，不是長按
@@ -681,6 +687,10 @@ final class DeskWorld {
         clearArmedUntil = .distantPast
         selection = Selection(id: candidate.id, point: candidate.point, start: now)
         selectionCount += 1
+        if let times = touchDownTimes {
+            let shown = ProcessInfo.processInfo.systemUptime
+            logger.info("long press: event→received \(times.received - times.event, format: .fixed(precision: 3))s, received→selected \(shown - times.received, format: .fixed(precision: 3))s, total \(shown - times.event, format: .fixed(precision: 3))s")
+        }
     }
 
     /// 選取的放大程度：0 是原本大小，1 是放大完成。放大時稍微衝過頭再回來，取消時縮回 0。
