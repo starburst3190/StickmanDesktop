@@ -255,6 +255,8 @@ final class DeskWorld {
         case grabbing(UUID)
         /// 抓著的東西消失了。這次按壓到放開為止不再有作用。
         case spent
+        /// 開場中：這次按壓交給開場處理
+        case welcome
     }
 
     /// 玩家抓著的東西要移動多快（點/秒）才算打中火柴人
@@ -289,18 +291,10 @@ final class DeskWorld {
     /// 「清空」按了第一下，在這個時間之前再按一下才會清掉
     private var clearArmedUntil: Date = .distantPast
 
-    /// 第一次打開時的歡迎畫面
-    struct Welcome {
-        let start: Date
-        /// 開始關閉的時間。還開著是 nil。
-        var closing: Date?
-
-        static let openTime: TimeInterval = 0.9
-        static let closeTime: TimeInterval = 0.3
-        /// 出現多久之後碰一下才會關閉，避免一打開就被不小心關掉
-        static let minimumShow: TimeInterval = 0.8
-    }
-    private(set) var welcome: Welcome?
+    /// 開場（第一次打開，或在筆記面板點「重看開場」）：描火柴人、火柴人介紹玩法。沒在開場時是 nil。
+    private(set) var welcome: WelcomeFlow?
+    /// 真的火柴人先不畫：開場還在描、或描好的火柴人還沒落到地面
+    var hidesStickman: Bool { welcome?.hidesStickman(now: now) ?? false }
 
     /// 長按畫好的東西選取它，旁邊出現「刪除」按鈕
     struct Selection {
@@ -406,26 +400,22 @@ final class DeskWorld {
             fingerDown = true
             liveStroke = []
             liveStrokeLength = 0
+            if welcome != nil {
+                // 開場中：描火柴人或換下一句對話。不畫到桌面上、不抓東西、不按任何按鈕。
+                touch = .welcome
+                if welcome?.touchDown(at: point, now: now) == true { game.tips.finishWelcome() }
+                return
+            }
             // 睡著時碰一下就醒來，這一下照常有作用
             if case .sleep = activity { activity = .wake(start: now) }
-            if let welcome {
-                // 歡迎畫面：出現一下之後碰任何地方關閉，不畫也不抓。
-                // 碰在模式切換按鈕上時，關閉之後照常切換模式。
-                let canClose = welcome.closing == nil && now.timeIntervalSince(welcome.start) >= Welcome.minimumShow
-                if canClose {
-                    self.welcome?.closing = now
-                    game.tips.finishWelcome()
-                }
-                if !(canClose && layout?.pageDotsFrame.contains(point) == true) {
-                    touch = .spent
-                    return
-                }
-            }
             if let panel {
                 // 面板開著時，碰到面板上的按鈕是按下去，碰其他地方是關閉。都不畫也不抓。
                 if panel.closing == nil, panel.feature == .away, let layout,
                    let choice = PretendAway.allCases.indices.first(where: { layout.awayChoiceFrame($0).contains(point) }) {
                     choosePretend(PretendAway.allCases[choice], layout: layout)
+                } else if panel.closing == nil, panel.feature == .story, let layout, layout.storyReplayFrame.contains(point) {
+                    closePanel()
+                    startWelcome(layout: layout)
                 } else {
                     closePanel()
                 }
@@ -453,6 +443,10 @@ final class DeskWorld {
                 return
             }
             touch = .drawing
+        }
+        if case .welcome = touch {
+            welcome?.touchMoved(to: point)
+            return
         }
         guard case .drawing = touch else { return }
 
@@ -496,6 +490,11 @@ final class DeskWorld {
             touch = .none
             liveStroke = []
             liveStrokeLength = 0
+            return
+        }
+        if case .welcome = touch {
+            touch = .none
+            welcome?.touchUp(now: now)
             return
         }
         touch = .none
@@ -889,6 +888,7 @@ final class DeskWorld {
     func fingerCancelled() {
         fingerDown = false
         pressCandidate = nil
+        welcome?.cancelTouch()
         liveStroke = []
         liveStrokeLength = 0
         if case .grabbing(let id) = touch { release(id, thrown: false) }
@@ -1110,6 +1110,55 @@ final class DeskWorld {
 
     // MARK: 離開多久
 
+    /// 開始開場：火柴人原本在做的事都停掉，站回地面中間（描的時候先不畫它）
+    private func startWelcome(layout: DeskLayout) {
+        pendingPress = nil
+        pressDeadline = .distantFuture
+        trip = nil
+        lineSide = 0
+        wanderTarget = nil
+        watchFingerUntil = .distantPast
+        headShakeStart = .distantPast
+        pressCandidate = nil
+        selection = nil
+        // 站在左邊：說話的泡泡和尾巴不會蓋住中間的模式切換按鈕
+        let range = layout.walkRange
+        let x = min(max(range.lowerBound + 50, range.lowerBound), range.upperBound)
+        stickman.place(x: x)
+        stickman.face(direction: 1)
+        stickman.resetPose()
+        activity = .wander
+        welcome = WelcomeFlow(start: now, layout: layout, feetX: x)
+    }
+
+    /// 開場每格：對話時火柴人揮手、看著模式切換按鈕；最後一句收起來之後照常走動
+    private func stepWelcome(dt: CGFloat, layout: DeskLayout) {
+        guard var flow = welcome else { return }
+        let finished = flow.update(now: now)
+        welcome = flow
+        if finished {
+            welcome = nil
+            finish(now: now, rest: 0.6)
+            return
+        }
+        switch flow.phase {
+        case .talking(let line, let start):
+            let elapsed = now.timeIntervalSince(start)
+            if line == 0, elapsed < greetDuration {
+                stickman.setAction(.wave(time: CGFloat(elapsed), fromSitting: false))
+            } else {
+                stickman.setAction(.none)
+            }
+            if line == WelcomeText.modeLine {
+                let pill = layout.pageDotsFrame
+                stickman.face(toward: pill.midX)
+                stickman.watch(CGPoint(x: pill.midX, y: pill.midY))
+            }
+        case .tracing, .alive, .closing:
+            stickman.setAction(.none)
+        }
+    }
+
     /// App 離開前景時呼叫（切到別的 App、回到主畫面、拉下控制中心）：記下現在的時間。
     /// 打開後還沒算過離開多久時不寫，否則會蓋掉上次離開的時間。
     func appWillResignActive(now: Date) {
@@ -1142,7 +1191,8 @@ final class DeskWorld {
 
     /// 回到 App：依離開多久決定火柴人的反應。只在沙盒；對抗模式中回來什麼都不做。
     private func evaluateReturn(now: Date, layout: DeskLayout) {
-        guard let last = stats.lastSeen, mode == .sandbox else { return }
+        // 開場中回來不反應：這次的離開不算，下次離開再照平常的規則
+        guard let last = stats.lastSeen, mode == .sandbox, welcome == nil else { return }
         let away = now.timeIntervalSince(last)
         lastLeft = last
         lastAway = max(0, away)
@@ -1808,7 +1858,7 @@ final class DeskWorld {
             stickman.place(x: range.lowerBound + 36)
             isPlaced = true
             restoreSandbox(layout: layout)
-            if !game.tips.isWelcomeDone, mode == .sandbox { welcome = Welcome(start: now) }
+            if !game.tips.isWelcomeDone, mode == .sandbox { startWelcome(layout: layout) }
         }
         // 放在暫停和對抗模式的提早結束之前：任何模式都要記下時間
         stepAwayClock(now: now, layout: layout)
@@ -1817,6 +1867,15 @@ final class DeskWorld {
         blasts.removeAll { now.timeIntervalSince($0.start) > Blast.duration }
         ripples.removeAll { now.timeIntervalSince($0.start) > Ripple.duration }
         stepBanner()
+
+        if welcome != nil {
+            // 開場中：火柴人照開場的安排站著，物件和火柴人平常的動作都停著
+            stepWelcome(dt: dt, layout: layout)
+            if let closing = panel?.closing, now.timeIntervalSince(closing) >= IconPanel.closeTime { panel = nil }
+            ringOpacity = 0
+            stickman.finishFrame(dt: dt)
+            return
+        }
 
         if isPaused {
             // 時間暫停：物件、子彈、火柴人和對抗的計時都不前進，只有倒數照真實時間走
@@ -1831,7 +1890,6 @@ final class DeskWorld {
             return
         }
 
-        if let closing = welcome?.closing, now.timeIntervalSince(closing) >= Welcome.closeTime { welcome = nil }
         if let candidate = pressCandidate, fingerDown, now.timeIntervalSince(candidate.start) >= Self.longPressDelay {
             beginSelection(candidate)
         }

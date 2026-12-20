@@ -15,8 +15,11 @@ struct WorldView: View {
                 drawFadingStrokes(in: &context)
                 if world.mode == .challenge { drawHints(in: &context) }
                 drawItems(in: &context, held: false)
-                drawStickman(in: &context)
-                drawSleepMarks(in: &context)
+                // 開場描火柴人的時候，真的火柴人還沒出現
+                if !world.hidesStickman {
+                    drawStickman(in: &context)
+                    drawSleepMarks(in: &context)
+                }
                 if world.mode == .challenge { drawShield(in: &context) }
                 // 拿在手上的劍畫在火柴人前面
                 drawItems(in: &context, held: true)

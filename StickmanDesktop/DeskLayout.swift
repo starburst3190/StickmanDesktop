@@ -117,20 +117,13 @@ struct DeskLayout {
     /// 沙盒的「清空」按鈕，和對抗的時間暫停按鈕在同一個位置
     var clearButtonFrame: CGRect { pauseButtonFrame }
 
-    /// 歡迎卡片最高多高。螢幕比較高時卡片不再拉長，下面才不會空一大段。
-    static let welcomeMaxHeight: CGFloat = 360
-
-    /// 第一次打開時的歡迎卡片，在 icon 區，下緣在指向模式切換按鈕的提示上方。
-    var welcomeFrame: CGRect {
-        let width = min(size.width - 40, 330)
-        let bottom = welcomeCalloutFrame.minY - 16
-        let height = max(240, min(Self.welcomeMaxHeight, bottom - (gridTop + 16)))
-        return CGRect(x: (size.width - width) / 2, y: bottom - height, width: width, height: height)
-    }
-
-    /// 歡迎畫面上指向模式切換按鈕的提示，在按鈕正上方
-    var welcomeCalloutFrame: CGRect {
-        CGRect(x: pageDotsFrame.midX - 130, y: pageDotsFrame.minY - 50, width: 260, height: 42)
+    /// 開場時火柴人說話的泡泡能用的範圍：泡泡寬度固定，下緣在模式切換按鈕上方（不蓋住按鈕），往上長。
+    /// 左右不超出螢幕；尾巴從下緣伸到火柴人頭上。
+    func welcomeBubbleFrame(head: CGPoint) -> CGRect {
+        let width = min(size.width - 32, 270), height: CGFloat = 170
+        let bottom = min(head.y - StickmanSkeleton.headRadius - 16, pageDotsFrame.minY - 18)
+        let x = min(max(head.x - width / 2, 16), size.width - 16 - width)
+        return CGRect(x: x, y: bottom - height, width: width, height: height)
     }
 
     /// 長按選取時的「刪除」按鈕：在按的位置上方，太靠近螢幕上緣時放到下方
@@ -158,6 +151,13 @@ struct DeskLayout {
             frame.size.height = min(Self.storyPanelHeight, dockFrame.minY - 20 - frame.minY)
         }
         return frame
+    }
+
+    /// 筆記面板右上角的「重看開場」按鈕，和標題同一列
+    var storyReplayFrame: CGRect {
+        let panel = panelFrame(for: .story)
+        let width: CGFloat = 92, height: CGFloat = 30
+        return CGRect(x: panel.maxX - 18 - width, y: panel.minY + 18 + (40 - height) / 2, width: width, height: height)
     }
 
     /// 時鐘面板上「假裝離開了多久」那一排按鈕的第 index 個（順序和 PretendAway.allCases 一樣），在面板下半部
