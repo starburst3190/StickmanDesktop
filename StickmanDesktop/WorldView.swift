@@ -20,6 +20,8 @@ struct WorldView: View {
                 if world.mode == .challenge { drawShield(in: &context) }
                 // 拿在手上的劍畫在火柴人前面
                 drawItems(in: &context, held: true)
+                // 長按選取的東西蓋在所有東西上面
+                drawSelection(in: &context)
                 if world.mode == .challenge { drawBattle(in: &context) }
                 drawShots(in: &context)
                 drawBlasts(in: &context)
@@ -43,12 +45,37 @@ struct WorldView: View {
     }
 
     private func drawItems(in context: inout GraphicsContext, held: Bool) {
-        for item in world.items where (item.holder == .stickman) == held {
+        // 選取的東西另外畫在最上面
+        for item in world.items where (item.holder == .stickman) == held && item.id != world.selection?.id {
             // 擋板擋到子彈時閃紅色
             let color = item.flash > 0.05 ? Color.warning : Color.ink
             for stroke in item.worldStrokes {
                 context.stroke(path(through: stroke.points, closed: stroke.isClosed),
                                with: .color(color), style: inkStyle)
+            }
+        }
+    }
+
+    /// 長按選取的東西：其他東西變暗，它放大一點、加上陰影
+    private func drawSelection(in context: inout GraphicsContext) {
+        guard let selection = world.selection,
+              let item = world.items.first(where: { $0.id == selection.id }) else { return }
+        let amount = world.selectionAmount
+        context.fill(Path(CGRect(origin: .zero, size: layout.size)), with: .color(Color.ink.opacity(0.12 * max(0, amount))))
+
+        let points = item.worldStrokes.flatMap(\.points)
+        guard let minX = points.map(\.x).min(), let maxX = points.map(\.x).max(),
+              let minY = points.map(\.y).min(), let maxY = points.map(\.y).max() else { return }
+        let center = CGPoint(x: (minX + maxX) / 2, y: (minY + maxY) / 2)
+        let scale = 1 + 0.08 * amount
+        context.drawLayer { layer in
+            let lift = max(0, amount)
+            layer.addFilter(.shadow(color: Color.ink.opacity(0.35 * lift), radius: 8 * lift, y: 4 * lift))
+            for stroke in item.worldStrokes {
+                let scaled = stroke.points.map {
+                    CGPoint(x: center.x + ($0.x - center.x) * scale, y: center.y + ($0.y - center.y) * scale)
+                }
+                layer.stroke(path(through: scaled, closed: stroke.isClosed), with: .color(.ink), style: inkStyle)
             }
         }
     }

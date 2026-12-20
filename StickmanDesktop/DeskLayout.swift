@@ -112,6 +112,15 @@ struct DeskLayout {
     /// 沙盒的「清空」按鈕，和對抗的時間暫停按鈕在同一個位置
     var clearButtonFrame: CGRect { pauseButtonFrame }
 
+    /// 長按選取時的「刪除」按鈕：在按的位置上方，太靠近螢幕上緣時放到下方
+    func deleteButtonFrame(near point: CGPoint) -> CGRect {
+        let width: CGFloat = 84, height: CGFloat = 36, gap: CGFloat = 36
+        let x = min(max(point.x - width / 2, 16), size.width - 16 - width)
+        var y = point.y - gap - height
+        if y < safeTop + 8 { y = point.y + gap }
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
+
     /// 點 icon 之後展開的面板，在 icon 區的中間（收藏和時鐘用這個大小）
     var panelFrame: CGRect {
         let width = min(size.width - 40, 330)

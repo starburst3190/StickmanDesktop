@@ -28,6 +28,7 @@ struct DesktopView: View {
                 PauseView(layout: layout, world: world)
                 ClearButtonView(layout: layout, world: world)
                 WorldView(world: world, layout: layout)
+                DeleteButtonView(layout: layout, world: world)
                 if !world.isPaused { HintView(layout: layout, game: world.game) }
                 GameOverView(layout: layout, game: world.game)
                 IconPanelView(layout: layout, world: world)
@@ -43,6 +44,8 @@ struct DesktopView: View {
             )
             .ignoresSafeArea()
         }
+        // 長按畫好的東西、選取成立時震動一下
+        .sensoryFeedback(.impact(weight: .medium), trigger: world.selectionCount)
         .onChange(of: isTouching) { _, touching in
             if !touching { world.fingerLifted() }
         }
