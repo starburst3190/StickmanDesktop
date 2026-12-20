@@ -367,12 +367,12 @@ final class ChallengeGame {
         case .block:
             return lessonFailures == 0 ? "畫一條長線，擋住紅色虛線" : "在紅色虛線經過的地方畫一條長線"
         case .ink:
-            return "畫線會用掉右上角的電池，電池會自己回充"
+            return "畫線會用掉右上角的電池，用掉的會自己充回來"
         case .strike:
-            return lessonTime < strikePacingTime ? "畫一條短線當劍，抓起來用力揮向它"
-                                                 : "它不動了。抓起劍，快速揮過它的身體"
+            return lessonTime < strikePacingTime ? "畫一條短線當劍，抓起來用力往它身上揮"
+                                                 : "它停住了，抓起劍快速揮過它"
         case .shield:
-            return "打中了。藍色護盾消失前，再打它沒有用"
+            return "打中了！藍色護盾消失前，再打它也沒用"
         case .ready:
             return "icon 全被打爆就結束，撐越久越好"
         }

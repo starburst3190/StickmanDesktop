@@ -289,6 +289,19 @@ final class DeskWorld {
     /// 「清空」按了第一下，在這個時間之前再按一下才會清掉
     private var clearArmedUntil: Date = .distantPast
 
+    /// 第一次打開時的歡迎畫面
+    struct Welcome {
+        let start: Date
+        /// 開始關閉的時間。還開著是 nil。
+        var closing: Date?
+
+        static let openTime: TimeInterval = 0.9
+        static let closeTime: TimeInterval = 0.3
+        /// 出現多久之後碰一下才會關閉，避免一打開就被不小心關掉
+        static let minimumShow: TimeInterval = 0.8
+    }
+    private(set) var welcome: Welcome?
+
     /// 長按畫好的東西選取它，旁邊出現「刪除」按鈕
     struct Selection {
         let id: UUID
@@ -367,6 +380,19 @@ final class DeskWorld {
             liveStrokeLength = 0
             // 睡著時碰一下就醒來，這一下照常有作用
             if case .sleep = activity { activity = .wake(start: now) }
+            if let welcome {
+                // 歡迎畫面：出現一下之後碰任何地方關閉，不畫也不抓。
+                // 碰在模式切換按鈕上時，關閉之後照常切換模式。
+                let canClose = welcome.closing == nil && now.timeIntervalSince(welcome.start) >= Welcome.minimumShow
+                if canClose {
+                    self.welcome?.closing = now
+                    game.tips.finishWelcome()
+                }
+                if !(canClose && layout?.pageDotsFrame.contains(point) == true) {
+                    touch = .spent
+                    return
+                }
+            }
             if let panel {
                 // 面板開著時，碰到面板上的按鈕是按下去，碰其他地方是關閉。都不畫也不抓。
                 if panel.closing == nil, panel.feature == .away, let layout,
@@ -1064,7 +1090,7 @@ final class DeskWorld {
             if !saidPauseInkOut { showBanner("這次暫停的墨水用完了") }
             saidPauseInkOut = true
         } else {
-            if !saidInkOut { showBanner("墨水用盡，等電池回充") }
+            if !saidInkOut { showBanner("墨水用完了，等電池充回來") }
             saidInkOut = true
         }
         logger.info("ink out pause=\(duringPause)")
@@ -1573,6 +1599,7 @@ final class DeskWorld {
             stickman.place(x: range.lowerBound + 36)
             isPlaced = true
             restoreSandbox(layout: layout)
+            if !game.tips.isWelcomeDone, mode == .sandbox { welcome = Welcome(start: now) }
         }
         // 放在暫停和對抗模式的提早結束之前：任何模式都要記下時間
         stepAwayClock(now: now, layout: layout)
@@ -1595,6 +1622,7 @@ final class DeskWorld {
             return
         }
 
+        if let closing = welcome?.closing, now.timeIntervalSince(closing) >= Welcome.closeTime { welcome = nil }
         if let candidate = pressCandidate, fingerDown, now.timeIntervalSince(candidate.start) >= Self.longPressDelay {
             beginSelection(candidate)
         }

@@ -24,23 +24,34 @@ final class TipStore {
     private let defaults: UserDefaults?
     private var seen: Set<String>
     private(set) var isTutorialDone: Bool
+    /// 第一次打開時的歡迎畫面已經看過
+    private(set) var isWelcomeDone: Bool
 
     private static let seenKey = "seenTips"
     private static let tutorialKey = "tutorialDone"
+    private static let welcomeKey = "welcomeDone"
 
     /// - Parameters:
     ///   - defaults: 存在哪裡。nil 表示只留在記憶體。
     ///   - allSeen: true 表示當作教學和所有說明都已經看過（只在 defaults 為 nil 時有意義）。
     ///   - tutorialDone: true 表示當作教學已經做完（只在 defaults 為 nil 時有意義）。
-    init(defaults: UserDefaults? = .standard, allSeen: Bool = false, tutorialDone: Bool = false) {
+    ///   - showWelcome: true 表示當作還沒看過歡迎畫面（只在 defaults 為 nil 時有意義，預設當作看過）。
+    init(defaults: UserDefaults? = .standard, allSeen: Bool = false, tutorialDone: Bool = false, showWelcome: Bool = false) {
         self.defaults = defaults
         if let defaults {
             seen = Set(defaults.stringArray(forKey: Self.seenKey) ?? [])
             isTutorialDone = defaults.bool(forKey: Self.tutorialKey)
+            isWelcomeDone = defaults.bool(forKey: Self.welcomeKey)
         } else {
             seen = allSeen ? Set(Tip.allCases.map(\.rawValue)) : []
             isTutorialDone = allSeen || tutorialDone
+            isWelcomeDone = !showWelcome
         }
+    }
+
+    func finishWelcome() {
+        isWelcomeDone = true
+        defaults?.set(true, forKey: Self.welcomeKey)
     }
 
     /// 這個說明還沒出現過的話記成已出現，回傳 true；已經出現過回傳 false。

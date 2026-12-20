@@ -32,6 +32,7 @@ struct DesktopView: View {
                 if !world.isPaused { HintView(layout: layout, game: world.game) }
                 GameOverView(layout: layout, game: world.game)
                 IconPanelView(layout: layout, world: world)
+                WelcomeView(layout: layout, world: world)
                 BannerView(layout: layout, world: world)
             }
             .frame(width: layout.size.width, height: layout.size.height)
