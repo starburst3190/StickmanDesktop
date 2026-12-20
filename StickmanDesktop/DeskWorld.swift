@@ -584,7 +584,7 @@ final class DeskWorld {
     private func addSandboxStroke(_ points: [CGPoint]) {
         guard items.count < maxDrawings else {
             fadingStrokes.append(FadingStroke(points: points, start: now))
-            showBanner("畫滿了，按「清空」可以重新開始")
+            showBanner("畫滿了。長按畫好的東西可以刪掉，或按「清空」重新開始")
             return
         }
         let kind = StrokeClassifier.classify(points)
