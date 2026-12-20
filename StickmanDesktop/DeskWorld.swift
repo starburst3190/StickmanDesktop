@@ -354,6 +354,22 @@ final class DeskWorld {
     @ObservationIgnored private var pauseKinds: [StrokeKind] = []
     /// 上一次時間暫停結束的時間
     @ObservationIgnored private var pauseEndedAt: Date = .distantPast
+    /// 對抗正式開始幾秒後收合模式切換按鈕，避免玩到一半誤觸切回遊樂場
+    static let modeButtonCollapseDelay: CGFloat = 5
+    /// 點收合的按鈕後展開多久。展開時再點一次才切換。
+    static let modeButtonPeekTime: TimeInterval = 3
+    private var modeButtonPeekUntil: Date = .distantPast
+
+    /// 模式切換按鈕現在是收合的
+    var isModeButtonCollapsed: Bool {
+        mode == .challenge && game.phase == .playing && !game.isTutorial
+            && game.elapsed >= Self.modeButtonCollapseDelay && now >= modeButtonPeekUntil
+    }
+
+    /// 模式切換按鈕現在的範圍，收合時比較小
+    func modeButtonFrame(_ layout: DeskLayout) -> CGRect {
+        isModeButtonCollapsed ? layout.pageDotsCollapsedFrame : layout.pageDotsFrame
+    }
     /// 抓著的物件最近 0.12 秒的位置，放手時用來算丟出去的速度
     private var heldTrail: [(time: Date, position: CGPoint)] = []
     /// 每個物件上一格的取樣點，用來算這一格掃過的範圍
@@ -477,9 +493,15 @@ final class DeskWorld {
         liveStrokeLength = 0
 
         guard length >= StrokeClassifier.minimumLength else {
-            if let layout, let start = points.first, layout.pageDotsFrame.contains(start) {
-                // 點了模式切換按鈕
-                setMode(mode == .sandbox ? .challenge : .sandbox, layout: layout)
+            if let layout, let start = points.first, modeButtonFrame(layout).contains(start) {
+                if isModeButtonCollapsed {
+                    // 收合的按鈕：先展開，展開時再點才切換
+                    modeButtonPeekUntil = now.addingTimeInterval(Self.modeButtonPeekTime)
+                } else {
+                    // 點了模式切換按鈕
+                    modeButtonPeekUntil = .distantPast
+                    setMode(mode == .sandbox ? .challenge : .sandbox, layout: layout)
+                }
             } else if let layout, let start = points.first, mode == .challenge,
                       layout.pauseButtonFrame.contains(start) {
                 // 時間暫停按鈕：暫停中是「完成」，教學關是「略過」
@@ -1044,7 +1066,7 @@ final class DeskWorld {
 
     /// point 是不是在模式切換、時間暫停或重畫按鈕上。按在按鈕上不會抓起旁邊的東西。
     private func isOnButton(_ point: CGPoint, layout: DeskLayout) -> Bool {
-        if layout.pageDotsFrame.contains(point) { return true }
+        if modeButtonFrame(layout).contains(point) { return true }
         guard mode == .challenge else { return hasDrawings && layout.clearButtonFrame.contains(point) }
         return layout.pauseButtonFrame.contains(point) || (isPaused && layout.redrawButtonFrame.contains(point))
     }
