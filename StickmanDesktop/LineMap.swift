@@ -315,6 +315,11 @@ struct LineMap {
 
     func point(of node: Int) -> CGPoint { position[node] }
 
+    /// 從地面走得到這個節點。reachable 是以整條線算的，同一條線上可能有一段走不到（例如中間穿過 dock）。
+    func isReachable(node: Int) -> Bool {
+        position.indices.contains(node) && fromGround.cost[node].isFinite
+    }
+
     func lineID(of node: Int) -> UUID { paths[nodeLine[node]].id }
 
     /// 某條線上離 distance（沿線的距離）最近的節點

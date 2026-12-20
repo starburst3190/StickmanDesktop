@@ -65,6 +65,34 @@ struct StickmanPose {
                             backUpperArm: swing, backForearm: swing + 1.3)
     }
 
+    /// 坐著：前腳伸直，後腳屈膝，前手搭在膝蓋上，後手往後撐地。
+    /// 兩腳的腳底都只比髖部低一點，所以髖部（屁股）會落在地面上。
+    static func sitting(breath: CGFloat) -> StickmanPose {
+        StickmanPose(lean: -0.12 + 0.02 * breath,
+                     frontThigh: 1.45, frontShin: 1.5,
+                     backThigh: 2.1, backShin: 0.75,
+                     frontUpperArm: 0.75, frontForearm: 1.5,
+                     backUpperArm: -0.55, backForearm: -0.45)
+    }
+
+    /// 側躺：身體往前倒成接近水平，頭比髖部高一點，前手伸到頭下面當枕頭，腳往後伸。
+    /// 身體不能完全水平，否則頭的中心會落在地面上。
+    static func lying(breath: CGFloat) -> StickmanPose {
+        StickmanPose(lean: 1.25 + 0.015 * breath,
+                     frontThigh: -1.35, frontShin: -1.5,
+                     backThigh: -1.32, backShin: -1.72,
+                     frontUpperArm: 1.62, frontForearm: 1.72,
+                     backUpperArm: -1.3, backForearm: -1.1 + 0.03 * breath)
+    }
+
+    /// 伸懶腰：站直，身體往後仰，雙手往頭頂兩側張開成 V 字。
+    /// 雙手直直往上會被頭蓋住，看起來像耳朵。
+    static let stretching = StickmanPose(lean: -0.14,
+                                         frontThigh: 0.2, frontShin: 0.2,
+                                         backThigh: -0.2, backShin: -0.2,
+                                         frontUpperArm: 2.45, frontForearm: 2.65,
+                                         backUpperArm: -2.45, backForearm: -2.65)
+
     /// 兩個姿勢之間的補間。amount 為 0 時是自己，1 時是 other。
     func blended(with other: StickmanPose, amount: CGFloat) -> StickmanPose {
         StickmanPose(lean: lerp(lean, other.lean, amount),

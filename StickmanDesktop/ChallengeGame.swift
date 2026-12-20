@@ -459,10 +459,11 @@ final class ChallengeGame {
         stepEffects(dt: dt)
     }
 
-    /// 讓一個 icon 晃一下：沙盒裡火柴人按它的時候
-    func nudgeIcon(slot: Int) {
+    /// 讓一個 icon 晃一下：沙盒裡火柴人按它的時候，或玩家點了沒有作用的 icon。
+    /// amount 是一開始的幅度（點），每秒減少 12。
+    func nudgeIcon(slot: Int, amount: CGFloat = 4) {
         if let index = icons.firstIndex(where: { $0.slot == slot && $0.isAlive }) {
-            icons[index].shakeAmount = 4
+            icons[index].shakeAmount = amount
         }
     }
 
@@ -713,8 +714,11 @@ final class ChallengeGame {
         case .falling(var velocity):
             stickman.setAction(.fall(time: clock))
             velocity.dy += fallGravity * dt
-            feet.x = min(max(feet.x + velocity.dx * dt, 16), layout.size.width - 16)
             feet.y += velocity.dy * dt
+            // 掉在 dock 兩端的圓角上方時，越接近地面越往內移，落地時站在平的部分
+            let reach = layout.fallRange(height: max(0, ground - feet.y), outer: 16...(layout.size.width - 16),
+                                         inner: layout.walkRange)
+            feet.x = min(max(feet.x + velocity.dx * dt, reach.lowerBound), reach.upperBound)
             if feet.y >= ground {
                 feet.y = ground
                 condition = .stunned(remaining: stunOnLanding)
@@ -746,7 +750,8 @@ final class ChallengeGame {
                 interrupt()
                 if airborne {
                     let outward: CGFloat = feet.x < layout.size.width / 2 ? 1 : -1
-                    let landing = CGPoint(x: min(max(feet.x + outward * 20, 30), layout.size.width - 30), y: ground)
+                    let floor = layout.walkRange
+                    let landing = CGPoint(x: min(max(feet.x + outward * 20, floor.lowerBound), floor.upperBound), y: ground)
                     steps = [.arc(Arc(from: feet, to: landing,
                                       duration: max(0.25, sqrt(2 * (ground - feet.y) / fallGravity)),
                                       facing: outward, name: "drop", falls: true))]
@@ -1193,7 +1198,9 @@ final class ChallengeGame {
         let useLeftWall = frame.midX < layout.size.width / 2
         let wallX: CGFloat = useLeftWall ? 16 : layout.size.width - 16
         let outward: CGFloat = useLeftWall ? 1 : -1
-        let runX = wallX + outward * 30
+        // 起跳的位置離牆 30 點，但要站在 dock 上緣平的部分
+        let floor = layout.walkRange
+        let runX = min(max(wallX + outward * 30, floor.lowerBound), floor.upperBound)
 
         // 砍的位置：icon 靠牆那一側的外緣，身體中心和 icon 中心同高
         let strike = CGPoint(x: frame.midX - outward * (frame.width / 2 + 4), y: frame.midY + 32)
@@ -1230,7 +1237,7 @@ final class ChallengeGame {
                               duration: 0.4 + reach / 420, facing: outward,
                               name: kick ? "kick" : "slash", slashSlot: target.slot, isKick: kick)))
 
-        let landing = CGPoint(x: min(max(strike.x + outward * 14, 30), layout.size.width - 30), y: ground)
+        let landing = CGPoint(x: min(max(strike.x + outward * 14, floor.lowerBound), floor.upperBound), y: ground)
         route.append(.arc(Arc(from: strike, to: landing,
                               duration: max(0.25, sqrt(2 * (ground - strike.y) / fallGravity)),
                               facing: outward, name: "drop", falls: true)))
@@ -1242,8 +1249,9 @@ final class ChallengeGame {
     private func planStrafe(layout: DeskLayout) {
         // 只掃過還有 icon 的那幾行
         let frames = icons.filter(\.isAlive).map { layout.iconFrame(slot: $0.slot) }
-        let left = max(34, (frames.map(\.minX).min() ?? 34) - 16)
-        let right = min(layout.size.width - 34, (frames.map(\.maxX).max() ?? layout.size.width - 34) + 16)
+        let floor = layout.walkRange
+        let left = max(floor.lowerBound, (frames.map(\.minX).min() ?? floor.lowerBound) - 16)
+        let right = min(floor.upperBound, (frames.map(\.maxX).max() ?? floor.upperBound) + 16)
         let startX = abs(feet.x - left) <= abs(feet.x - right) ? left : right
         let endX = startX == left ? right : left
         strafeDirection = endX > startX ? 1 : -1

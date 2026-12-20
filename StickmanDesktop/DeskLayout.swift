@@ -24,18 +24,72 @@ struct DeskLayout {
 
     // MARK: Dock
 
-    var dockFrame: CGRect {
+    /// dock 離螢幕左、右、下三邊的距離。三邊一樣，圓角才會和螢幕的圓角同心。
+    static let dockInset: CGFloat = 12
+    /// 沒有圓角的螢幕（有 home 鍵的機型）dock 也保留一點圓角
+    static let dockMinimumRadius: CGFloat = 12
+    /// 火柴人身體中心到外側那隻腳的距離（站著時兩腳張開的一半）
+    static let footReach: CGFloat = 8
+    /// dock 上緣兩端往下彎的寬度和圓角半徑的比例。從 .continuous 圓角矩形的實際路徑量的：
+    /// 半徑 38 到 48.5 時，離邊緣 0.82 倍半徑以外的上緣比 groundY 低不到 1.5 點。
+    static let curveShare: CGFloat = 0.82
+
+    /// dock 上緣的高度。火柴人站的地面和存起來的筆畫都以這個高度為準，任何機型都不能改。
+    private var dockTop: CGFloat {
         let height = iconSize + 28
         let bottomInset = max(safeBottom - 14, 10)
-        return CGRect(x: 12,
-                      y: size.height - bottomInset - height,
-                      width: size.width - 24,
-                      height: height)
+        return size.height - bottomInset - height
     }
 
-    func dockIconFrame(_ index: Int) -> CGRect {
-        CGRect(x: columnX(index), y: dockFrame.minY + 14, width: iconSize, height: iconSize)
+    /// 上緣固定在 dockTop，左右和下面離螢幕邊緣都是 dockInset
+    var dockFrame: CGRect {
+        let inset = Self.dockInset
+        return CGRect(x: inset, y: dockTop, width: size.width - 2 * inset, height: size.height - inset - dockTop)
     }
+
+    /// dock 圓角最多是 dock 高度的這個比例。實機的 dock 高 108 點、圓角約 40 點；
+    /// 這裡的 dock 只有 96 點高，用同心的圓角兩端會變成半圓，看起來太圓。
+    static let dockRadiusShare: CGFloat = 0.4
+
+    /// dock 四個角的圓角：螢幕圓角減掉 dock 離邊緣的距離（和螢幕同心），
+    /// 最多 dock 高度的 dockRadiusShare 倍，也不小於 dockMinimumRadius。
+    var dockCornerRadius: CGFloat {
+        min(max(screenCornerRadius - Self.dockInset, Self.dockMinimumRadius), dockFrame.height * Self.dockRadiusShare)
+    }
+
+    /// dock 上緣兩端因為圓角往下彎的寬度：離 dock 左右邊緣這麼近的地方不能站、不能放東西
+    var dockCurveInset: CGFloat { Self.curveShare * dockCornerRadius }
+
+    /// dock 上緣平的部分。球和箱子只能待在這個範圍裡，不然靠兩端的東西會懸空。
+    var floorRange: ClosedRange<CGFloat> {
+        (dockFrame.minX + dockCurveInset)...(dockFrame.maxX - dockCurveInset)
+    }
+
+    /// dock 裡的 icon 放在 dock 的垂直中間
+    func dockIconFrame(_ index: Int) -> CGRect {
+        CGRect(x: columnX(index), y: (dockFrame.midY - iconSize / 2).rounded(), width: iconSize, height: iconSize)
+    }
+
+    /// 螢幕的圓角半徑（點）。系統沒有公開的 API，依螢幕大小查表；查不到的大小用 fallbackCornerRadius。
+    var screenCornerRadius: CGFloat {
+        let short = min(size.width, size.height), long = max(size.width, size.height)
+        // iPad 的螢幕比較大，圓角比較小
+        if short >= 700 { return 18 }
+        for entry in Self.cornerRadii where abs(entry.short - short) < 1 && abs(entry.long - long) < 1 {
+            return entry.radius
+        }
+        return Self.fallbackCornerRadius
+    }
+
+    static let fallbackCornerRadius: CGFloat = 47
+
+    /// 已知的螢幕大小（直向的寬和高，點）和它的圓角
+    private static let cornerRadii: [(short: CGFloat, long: CGFloat, radius: CGFloat)] = [
+        (393, 852, 55), (402, 874, 62), (430, 932, 55), (440, 956, 62), (420, 912, 62),
+        (390, 844, 47.33), (428, 926, 53.33), (375, 812, 44), (414, 896, 41.5),
+        // 有 home 鍵的機型，螢幕是直角
+        (375, 667, 0), (414, 736, 0), (320, 568, 0),
+    ]
 
     /// 狀態列上電池的中心
     var batteryCenter: CGPoint { CGPoint(x: size.width * 0.83, y: statusBarMidY) }
@@ -58,10 +112,32 @@ struct DeskLayout {
     /// 沙盒的「清空」按鈕，和對抗的時間暫停按鈕在同一個位置
     var clearButtonFrame: CGRect { pauseButtonFrame }
 
-    /// 點 icon 之後展開的面板，在 icon 區的中間
+    /// 點 icon 之後展開的面板，在 icon 區的中間（收藏和時鐘用這個大小）
     var panelFrame: CGRect {
         let width = min(size.width - 40, 330)
         return CGRect(x: (size.width - width) / 2, y: gridTop + 36, width: width, height: 318)
+    }
+
+    /// 筆記面板的高度。文字比較多，比其他面板高。
+    static let storyPanelHeight: CGFloat = 470
+
+    /// 各個 icon 展開的面板。筆記比較高，但下緣至少離 dock 20 點。
+    func panelFrame(for feature: DeskWorld.IconFeature) -> CGRect {
+        var frame = panelFrame
+        if feature == .story {
+            frame.size.height = min(Self.storyPanelHeight, dockFrame.minY - 20 - frame.minY)
+        }
+        return frame
+    }
+
+    /// 時鐘面板上「假裝離開了多久」那一排按鈕的第 index 個（順序和 PretendAway.allCases 一樣），在面板下半部
+    func awayChoiceFrame(_ index: Int) -> CGRect {
+        let count = PretendAway.allCases.count
+        let panel = panelFrame
+        let side: CGFloat = 20, gap: CGFloat = 8
+        let width = (panel.width - 2 * side - CGFloat(count - 1) * gap) / CGFloat(count)
+        return CGRect(x: panel.minX + side + CGFloat(index) * (width + gap), y: panel.minY + 204,
+                      width: width, height: 36)
     }
 
     /// 暫停中的「重畫」按鈕，在模式切換按鈕左邊
@@ -79,9 +155,21 @@ struct DeskLayout {
     /// 火柴人腳踩的高度：dock 上緣
     var groundY: CGFloat { dockFrame.minY }
 
-    /// 火柴人在 dock 上可以走到的 x 範圍
+    /// 還在半空中的東西可以到達的 x 範圍：高過圓角時是 outer，越接近地面越往 inner 縮，落地時等於 inner。
+    /// 掉在 dock 兩端上方的東西會沿著這條斜線往內移，不會停在圓角上。
+    func fallRange(height: CGFloat, outer: ClosedRange<CGFloat>, inner: ClosedRange<CGFloat>) -> ClosedRange<CGFloat> {
+        let corner = dockCurveInset
+        let share = corner > 0 ? min(max(1 - height / corner, 0), 1) : 1
+        let lower = outer.lowerBound + (inner.lowerBound - outer.lowerBound) * share
+        let upper = outer.upperBound + (inner.upperBound - outer.upperBound) * share
+        return lower...max(lower, upper)
+    }
+
+    /// 火柴人在 dock 上可以走到的 x 範圍：外側那隻腳也要踩在上緣平的部分，
+    /// 而且離 dock 邊緣至少 18 點（圓角很小的機型）
     var walkRange: ClosedRange<CGFloat> {
-        (dockFrame.minX + 18)...(dockFrame.maxX - 18)
+        let inset = max(18, dockCurveInset + Self.footReach)
+        return (dockFrame.minX + inset)...(dockFrame.maxX - inset)
     }
 
     // MARK: Icon 格線

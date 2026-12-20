@@ -93,6 +93,8 @@ struct IconGridView: View {
     let game: ChallengeGame
     /// 這一格的 icon 正展開成面板，格線上先不畫（名稱照常）
     var hiddenSlot: Int? = nil
+    /// 名稱前面加一個小圓點的格子：點了會有東西的 icon（只在遊樂場）
+    var dotSlots: Set<Int> = []
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -133,6 +135,15 @@ struct IconGridView: View {
                     Text(state.icon.name)
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(Color.ink.opacity(0.85))
+                        // 圓點掛在名稱左邊，名稱本身維持置中
+                        .overlay(alignment: .leading) {
+                            if dotSlots.contains(state.slot) {
+                                Circle()
+                                    .fill(Color.newDot)
+                                    .frame(width: 6, height: 6)
+                                    .offset(x: -10)
+                            }
+                        }
                         .position(x: frame.midX, y: frame.maxY + 11)
                 }
             }
@@ -437,23 +448,24 @@ struct GameOverView: View {
 struct DockView: View {
     let layout: DeskLayout
     let icons: [AppIcon]
+    /// 每個 icon 左右晃動的位移（點）。少給的當成 0。
+    var shakes: [CGFloat] = []
 
     var body: some View {
         let dock = layout.dockFrame
+        // 四個角都和螢幕的圓角同心
+        let shape = RoundedRectangle(cornerRadius: layout.dockCornerRadius, style: .continuous)
         ZStack(alignment: .topLeading) {
-            RoundedRectangle(cornerRadius: 30, style: .continuous)
+            shape
                 .fill(Color.white.opacity(0.6))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 30, style: .continuous)
-                        .stroke(Color.ink.opacity(0.1), lineWidth: 1)
-                }
+                .overlay { shape.stroke(Color.ink.opacity(0.1), lineWidth: 1) }
                 .frame(width: dock.width, height: dock.height)
                 .position(x: dock.midX, y: dock.midY)
 
             ForEach(Array(icons.enumerated()), id: \.element.id) { index, icon in
                 let frame = layout.dockIconFrame(index)
                 IconView(icon: icon, size: frame.width)
-                    .position(x: frame.midX, y: frame.midY)
+                    .position(x: frame.midX + (shakes.indices.contains(index) ? shakes[index] : 0), y: frame.midY)
             }
         }
     }
@@ -480,7 +492,7 @@ struct IconPanelView: View {
             let state = world.game.icons.first { $0.slot == panel.slot }
             let shake = (state?.shake ?? 0) * (1 - settled)
 
-            let from = layout.iconFrame(slot: panel.slot), to = layout.panelFrame
+            let from = layout.iconFrame(slot: panel.slot), to = layout.panelFrame(for: panel.feature)
             let card = Self.blend(from, to, size).offsetBy(dx: shake, dy: 0)
             let badge = Self.blend(from, CGRect(x: to.minX + 20, y: to.minY + 18, width: 40, height: 40), size)
                 .offsetBy(dx: shake, dy: 0)
@@ -497,8 +509,17 @@ struct IconPanelView: View {
                     .shadow(color: Color.ink.opacity(0.2 * settled), radius: 22 * settled, y: 10 * settled)
                     .frame(width: card.width, height: card.height)
                     .position(x: card.midX, y: card.midY)
-                StatsCardView(title: icon.name, stats: world.stats, bestScore: world.game.bestScore, now: world.now,
-                              reveal: opening, hide: closing)
+                Group {
+                    switch panel.feature {
+                    case .stats:
+                        StatsCardView(title: icon.name, stats: world.stats, bestScore: world.game.bestScore, now: world.now,
+                                      reveal: opening, hide: closing)
+                    case .away:
+                        AwayCardView(title: icon.name, layout: layout, world: world, reveal: opening, hide: closing)
+                    case .story:
+                        StoryCardView(title: icon.name, reveal: opening, hide: closing)
+                    }
+                }
                     .frame(width: to.width, height: to.height)
                     .position(x: to.midX, y: to.midY)
                     // 面板還沒長到那麼大的時候，超出的內容不要露出來
@@ -509,7 +530,8 @@ struct IconPanelView: View {
                 // icon 從格線上的位置移到面板左上角
                 IconView(icon: icon, size: from.width)
                     .overlay(alignment: .topTrailing) {
-                        if world.game.bestScore > 0 {
+                        // 最佳紀錄的紅色數字只在「收藏」上
+                        if panel.slot == DeskWorld.pressableSlot, world.game.bestScore > 0 {
                             BadgeView(text: "\(world.game.bestScore)")
                                 .offset(x: 8, y: -8)
                                 .opacity(1 - smoothstep(0, 0.3, settled))
@@ -560,7 +582,7 @@ struct StatsCardView: View {
                         .font(.system(size: 12, weight: .medium))
                         .opacity(0.55)
                 }
-                .modifier(Appear(amount: shown(0)))
+                .modifier(PanelAppear(amount: shown(0)))
                 Spacer(minLength: 0)
             }
             .padding(.bottom, 12)
@@ -577,7 +599,7 @@ struct StatsCardView: View {
                 .font(.system(size: 11, weight: .medium))
                 .opacity(0.45)
                 .frame(maxWidth: .infinity)
-                .modifier(Appear(amount: shown(6)))
+                .modifier(PanelAppear(amount: shown(6)))
         }
         .foregroundStyle(Color.ink)
         .padding(.horizontal, 20)
@@ -585,10 +607,8 @@ struct StatsCardView: View {
         .padding(.bottom, 14)
     }
 
-    /// 第 index 個項目現在顯示多少（0...1）。越後面的越晚出現。
     private func shown(_ index: Int) -> CGFloat {
-        let start = 0.38 + 0.05 * CGFloat(index)
-        return smoothstep(start, start + 0.3, reveal) * (1 - smoothstep(0, 0.4, hide))
+        PanelAppear.shown(index, reveal: reveal, hide: hide)
     }
 
     private func row(_ index: Int, _ label: String, _ value: String, note: String? = nil,
@@ -613,16 +633,7 @@ struct StatsCardView: View {
         .overlay(alignment: .bottom) {
             if !isLast { Color.ink.opacity(0.08).frame(height: 1) }
         }
-        .modifier(Appear(amount: shown(index)))
-    }
-
-    /// 出現時從下面一點點的位置淡入
-    private struct Appear: ViewModifier {
-        let amount: CGFloat
-
-        func body(content: Content) -> some View {
-            content.opacity(amount).offset(y: (1 - amount) * 10)
-        }
+        .modifier(PanelAppear(amount: shown(index)))
     }
 
     /// 秒數寫成「3 分 20 秒」這種形式
@@ -630,5 +641,20 @@ struct StatsCardView: View {
         if seconds < 60 { return "\(seconds) 秒" }
         if seconds < 3600 { return "\(seconds / 60) 分 \(seconds % 60) 秒" }
         return "\(seconds / 3600) 小時 \(seconds % 3600 / 60) 分"
+    }
+}
+
+/// 面板內容一列一列出現：從下面一點點的位置淡入
+struct PanelAppear: ViewModifier {
+    let amount: CGFloat
+
+    func body(content: Content) -> some View {
+        content.opacity(amount).offset(y: (1 - amount) * 10)
+    }
+
+    /// 第 index 個項目現在顯示多少（0...1）。越後面的越晚出現；收合時在前四成就全部消失。
+    static func shown(_ index: Int, reveal: CGFloat, hide: CGFloat) -> CGFloat {
+        let start = 0.38 + 0.05 * CGFloat(index)
+        return smoothstep(start, start + 0.3, reveal) * (1 - smoothstep(0, 0.4, hide))
     }
 }
