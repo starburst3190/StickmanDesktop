@@ -235,8 +235,8 @@ final class ChallengeGame {
     private let wallStep: CGFloat = 96
     /// icon 中幾發子彈會爆
     private let iconToughness = 4
-    /// 掃射時每跑幾點開一槍
-    private let shotSpacing: CGFloat = 22
+    /// 掃射時在每欄 icon 寬度的哪些位置開槍。槍口走不到的位置跳過，所以最外面兩欄通常只有 2 發。
+    private let shotFractions: [CGFloat] = [0.2, 0.5, 0.8]
     private let bulletSpeed: CGFloat = 620
     private let fallGravity: CGFloat = 1400
     /// 被方框困住的秒數
@@ -332,7 +332,10 @@ final class ChallengeGame {
     /// 換拿玩家的武器時，原本的武器收著沒丟。撿來的用壞了直接拿回原本的，不用跑回去撿。
     private var ownStowed = false
     private var strafeDirection: CGFloat = 1
-    private var distanceSinceShot: CGFloat = 0
+    /// 這一輪掃射還沒開的槍的位置（槍口的 x），依掃射方向排好
+    private var strafeShots: [CGFloat] = []
+    /// 這一輪掃射開始了沒。開始時先丟掉槍口已經走過的位置。
+    private var strafeStarted = false
     /// 擋過子彈的擋板，以及是哪一次進攻的子彈。那一輪掃射結束後消失。
     private var spentBarriers: [UUID: Int] = [:]
     /// 同一種武器已經連續用了幾次
@@ -816,12 +819,17 @@ final class ChallengeGame {
 
             case .strafe(let toX):
                 stickman.setAction(.aim)
-                let startX = feet.x
+                if !strafeStarted {
+                    strafeStarted = true
+                    let muzzleX = muzzlePoint(stickman: stickman, layout: layout).x
+                    strafeShots.removeAll { ($0 - muzzleX) * strafeDirection < 0 }
+                }
                 let arrived = runStep(toward: toX, speed: runSpeed * 0.85 * speed, dt: dt,
                                       stickman: stickman, items: items)
-                distanceSinceShot += abs(feet.x - startX)
-                if distanceSinceShot >= shotSpacing {
-                    distanceSinceShot = 0
+                // 槍口走到排好的位置就開槍，每欄開幾發不受每一幀走多遠影響
+                let muzzleX = muzzlePoint(stickman: stickman, layout: layout).x
+                if let next = strafeShots.first, (muzzleX - next) * strafeDirection >= 0 {
+                    strafeShots.removeAll { ($0 - muzzleX) * strafeDirection <= 0 }
                     fire(stickman: stickman, layout: layout)
                 }
                 // 前面已經沒有 icon 可以打：提早結束這一輪
@@ -1280,7 +1288,11 @@ final class ChallengeGame {
         let startX = abs(feet.x - left) <= abs(feet.x - right) ? left : right
         let endX = startX == left ? right : left
         strafeDirection = endX > startX ? 1 : -1
-        distanceSinceShot = 0
+        let columns = Set(frames.map(\.minX)).sorted()
+        let width = frames.first?.width ?? 0
+        strafeShots = columns.flatMap { minX in shotFractions.map { minX + width * $0 } }
+        if strafeDirection < 0 { strafeShots.reverse() }
+        strafeStarted = false
         steps = [.run(toX: startX)] + windUpSteps + [.strafe(toX: endX)]
         logger.info("attack \(self.attackCount) weapon=gun from=\(Int(startX)) to=\(Int(endX))")
     }
@@ -1328,19 +1340,23 @@ final class ChallengeGame {
 
     // MARK: 子彈和 icon
 
-    private func fire(stickman: StickmanModel, layout: DeskLayout) {
-        // 槍口位置和畫面一致：前手沿著前臂方向往外 13 點
+    /// 槍口位置，和畫面一致：前手沿著前臂方向往外 13 點
+    private func muzzlePoint(stickman: StickmanModel, layout: DeskLayout) -> CGPoint {
         stickman.place(x: feet.x, elevation: layout.groundY - feet.y)
         let skeleton = stickman.skeleton(groundY: layout.groundY)
         let dx = skeleton.frontHand.x - skeleton.frontElbow.x
         let dy = skeleton.frontHand.y - skeleton.frontElbow.y
         let norm = max(hypot(dx, dy), 0.001)
-        let muzzle = CGPoint(x: skeleton.frontHand.x + dx / norm * 13, y: skeleton.frontHand.y + dy / norm * 13)
-        // 正上方沒有 icon 就不開槍
+        return CGPoint(x: skeleton.frontHand.x + dx / norm * 13, y: skeleton.frontHand.y + dy / norm * 13)
+    }
+
+    private func fire(stickman: StickmanModel, layout: DeskLayout) {
+        let muzzle = muzzlePoint(stickman: stickman, layout: layout)
+        // 正上方沒有 icon 就不開槍。槍口要在 icon 範圍內，子彈往上才打得到，不會從旁邊飛過去。
         let hasTarget = icons.contains { icon in
             guard icon.isAlive else { return false }
             let frame = layout.iconFrame(slot: icon.slot)
-            return muzzle.x >= frame.minX - 4 && muzzle.x <= frame.maxX + 4
+            return muzzle.x >= frame.minX && muzzle.x <= frame.maxX
         }
         guard hasTarget else { return }
         bullets.append(Bullet(position: muzzle, velocity: CGVector(dx: 0, dy: -bulletSpeed), attack: attackCount))
