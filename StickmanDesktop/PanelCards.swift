@@ -190,7 +190,7 @@ struct PanelRow: View {
 
 /// 第一次打開時歡迎畫面上的文字
 enum WelcomeText {
-    static let title = "歡迎來到火柴人桌面"
+    static let title = "破格火柴人"
     static let subtitle = "這裡是遊樂場，畫東西給火柴人玩"
     /// 每一列的圖示（SF Symbol 名稱，nil 是 icon 名稱前的藍點）和說明
     static let rows: [(symbol: String?, text: String)] = [
