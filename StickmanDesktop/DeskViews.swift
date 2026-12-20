@@ -199,6 +199,33 @@ struct ClearButtonView: View {
     }
 }
 
+/// 長按選取時出現的「刪除」按鈕。點擊由 DeskWorld 依位置判斷。
+struct DeleteButtonView: View {
+    let layout: DeskLayout
+    let world: DeskWorld
+
+    var body: some View {
+        if let selection = world.selection {
+            let frame = layout.deleteButtonFrame(near: selection.point)
+            let amount = world.selectionAmount
+            HStack(spacing: 5) {
+                Image(systemName: "trash")
+                    .font(.system(size: 13, weight: .semibold))
+                Text("刪除")
+                    .font(.system(size: 14, weight: .semibold))
+            }
+            .foregroundStyle(Color.warning)
+            .frame(width: frame.width, height: frame.height)
+            .background(Color.paper, in: Capsule())
+            .overlay { Capsule().stroke(Color.ink.opacity(0.12), lineWidth: 1) }
+            .shadow(color: Color.ink.opacity(0.18), radius: 10, y: 4)
+            .scaleEffect(0.6 + 0.4 * amount)
+            .opacity(Double(min(1, max(0, amount))))
+            .position(x: frame.midX, y: frame.midY)
+        }
+    }
+}
+
 /// 模式切換按鈕：兩個點加上目前模式的名稱。點擊由 DeskWorld 依位置判斷。
 struct PageDotsView: View {
     let layout: DeskLayout

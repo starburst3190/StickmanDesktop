@@ -112,6 +112,31 @@ struct DeskLayout {
     /// 沙盒的「清空」按鈕，和對抗的時間暫停按鈕在同一個位置
     var clearButtonFrame: CGRect { pauseButtonFrame }
 
+    /// 歡迎卡片最高多高。螢幕比較高時卡片不再拉長，下面才不會空一大段。
+    static let welcomeMaxHeight: CGFloat = 360
+
+    /// 第一次打開時的歡迎卡片，在 icon 區，下緣在指向模式切換按鈕的提示上方。
+    var welcomeFrame: CGRect {
+        let width = min(size.width - 40, 330)
+        let bottom = welcomeCalloutFrame.minY - 16
+        let height = max(240, min(Self.welcomeMaxHeight, bottom - (gridTop + 16)))
+        return CGRect(x: (size.width - width) / 2, y: bottom - height, width: width, height: height)
+    }
+
+    /// 歡迎畫面上指向模式切換按鈕的提示，在按鈕正上方
+    var welcomeCalloutFrame: CGRect {
+        CGRect(x: pageDotsFrame.midX - 130, y: pageDotsFrame.minY - 50, width: 260, height: 42)
+    }
+
+    /// 長按選取時的「刪除」按鈕：在按的位置上方，太靠近螢幕上緣時放到下方
+    func deleteButtonFrame(near point: CGPoint) -> CGRect {
+        let width: CGFloat = 84, height: CGFloat = 36, gap: CGFloat = 36
+        let x = min(max(point.x - width / 2, 16), size.width - 16 - width)
+        var y = point.y - gap - height
+        if y < safeTop + 8 { y = point.y + gap }
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
+
     /// 點 icon 之後展開的面板，在 icon 區的中間（收藏和時鐘用這個大小）
     var panelFrame: CGRect {
         let width = min(size.width - 40, 330)

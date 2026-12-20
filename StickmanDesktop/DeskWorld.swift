@@ -288,6 +288,43 @@ final class DeskWorld {
     @ObservationIgnored private var sandboxStash: [DeskItem] = []
     /// 「清空」按了第一下，在這個時間之前再按一下才會清掉
     private var clearArmedUntil: Date = .distantPast
+
+    /// 第一次打開時的歡迎畫面
+    struct Welcome {
+        let start: Date
+        /// 開始關閉的時間。還開著是 nil。
+        var closing: Date?
+
+        static let openTime: TimeInterval = 0.9
+        static let closeTime: TimeInterval = 0.3
+        /// 出現多久之後碰一下才會關閉，避免一打開就被不小心關掉
+        static let minimumShow: TimeInterval = 0.8
+    }
+    private(set) var welcome: Welcome?
+
+    /// 長按畫好的東西選取它，旁邊出現「刪除」按鈕
+    struct Selection {
+        let id: UUID
+        /// 長按的位置，「刪除」按鈕放在它旁邊
+        let point: CGPoint
+        let start: Date
+        /// 取消的時間。收合動畫播完才清掉。
+        var closing: Date?
+    }
+    /// 按住不動多久算長按
+    static let longPressDelay: TimeInterval = 0.45
+    /// 選取時放大和取消時縮回去的時間
+    static let selectionOpenTime: TimeInterval = 0.18
+    static let selectionCloseTime: TimeInterval = 0.15
+    /// 長按時手指可以晃多少點
+    private let longPressSlop: CGFloat = 8
+    /// 手指離筆畫多近才算按在它上面
+    private let pressHitRadius: CGFloat = 16
+    private(set) var selection: Selection?
+    /// 長按成立的次數。畫面用它觸發震動。
+    private(set) var selectionCount = 0
+    /// 正在等長按成立的東西：按下的時間和位置
+    @ObservationIgnored private var pressCandidate: (id: UUID, start: Date, point: CGPoint)?
     /// 所有固定的線連成的路線圖。線有增減時重算。
     @ObservationIgnored private var lineMap: LineMap?
     /// 從地面走得到的線
@@ -331,6 +368,11 @@ final class DeskWorld {
 
     func fingerMoved(to point: CGPoint) {
         fingerPoint = point
+        if fingerDown, let candidate = pressCandidate,
+           hypot(point.x - candidate.point.x, point.y - candidate.point.y) > longPressSlop {
+            // 手指移動了：是畫線或拖東西，不是長按
+            pressCandidate = nil
+        }
         if !fingerDown {
             // 剛按下：按在已經畫好的東西上是抓，其他地方是畫
             fingerDown = true
@@ -338,6 +380,19 @@ final class DeskWorld {
             liveStrokeLength = 0
             // 睡著時碰一下就醒來，這一下照常有作用
             if case .sleep = activity { activity = .wake(start: now) }
+            if let welcome {
+                // 歡迎畫面：出現一下之後碰任何地方關閉，不畫也不抓。
+                // 碰在模式切換按鈕上時，關閉之後照常切換模式。
+                let canClose = welcome.closing == nil && now.timeIntervalSince(welcome.start) >= Welcome.minimumShow
+                if canClose {
+                    self.welcome?.closing = now
+                    game.tips.finishWelcome()
+                }
+                if !(canClose && layout?.pageDotsFrame.contains(point) == true) {
+                    touch = .spent
+                    return
+                }
+            }
             if let panel {
                 // 面板開著時，碰到面板上的按鈕是按下去，碰其他地方是關閉。都不畫也不抓。
                 if panel.closing == nil, panel.feature == .away, let layout,
@@ -349,7 +404,20 @@ final class DeskWorld {
                 touch = .spent
                 return
             }
+            if let selection {
+                // 選取中：碰到「刪除」是刪掉，碰其他地方是取消。都不畫也不抓。
+                if selection.closing == nil, let layout, layout.deleteButtonFrame(near: selection.point).contains(point) {
+                    deleteSelection()
+                } else {
+                    cancelSelection()
+                }
+                touch = .spent
+                return
+            }
             let onButton = layout.map { isOnButton(point, layout: $0) } ?? false
+            if mode == .sandbox, !onButton, let id = pressTarget(at: point) {
+                pressCandidate = (id, now, point)
+            }
             let isOver = mode == .challenge && game.phase == .over
             // 時間暫停時只能畫，不能抓
             if !onButton, !isOver, !isPaused, let index = grabbableItem(at: point) {
@@ -390,6 +458,7 @@ final class DeskWorld {
     func fingerLifted() {
         guard fingerDown else { return }
         fingerDown = false
+        pressCandidate = nil
         if case .grabbing(let id) = touch {
             touch = .none
             release(id, thrown: true)
@@ -521,7 +590,75 @@ final class DeskWorld {
         items = []
         rebuildLineMap(markNew: false)
         clearArmedUntil = .distantPast
+        selection = nil
         dropToGround(now: now)
+        saveSandbox()
+    }
+
+    // MARK: 長按刪除
+
+    /// 沙盒裡 point 按到的東西：離筆畫 pressHitRadius 以內，或在圓和方框裡面。有好幾個時取最近的。
+    private func pressTarget(at point: CGPoint) -> UUID? {
+        var best: (id: UUID, distance: CGFloat)?
+        for item in items where item.holder != .stickman {
+            var distance = CGFloat.infinity
+            for stroke in item.worldStrokes {
+                let points = stroke.isClosed && stroke.points.count > 1 ? stroke.points + [stroke.points[0]] : stroke.points
+                if points.count == 1 { distance = min(distance, hypot(points[0].x - point.x, points[0].y - point.y)) }
+                for (a, b) in zip(points, points.dropFirst()) {
+                    distance = min(distance, segmentDistance(a, b, point, point))
+                }
+            }
+            if item.isClosed,
+               hypot(item.position.x - point.x, item.position.y - point.y) <= max(item.halfWidth, item.halfHeight) {
+                distance = 0
+            }
+            if distance <= pressHitRadius, distance < best?.distance ?? .infinity { best = (item.id, distance) }
+        }
+        return best?.id
+    }
+
+    /// 長按成立：抓著的東西放下，選取它，震動一下
+    private func beginSelection(_ candidate: (id: UUID, start: Date, point: CGPoint)) {
+        pressCandidate = nil
+        guard mode == .sandbox, items.contains(where: { $0.id == candidate.id }) else { return }
+        if case .grabbing(let id) = touch { release(id, thrown: false) }
+        touch = .spent
+        liveStroke = []
+        liveStrokeLength = 0
+        clearArmedUntil = .distantPast
+        selection = Selection(id: candidate.id, point: candidate.point, start: now)
+        selectionCount += 1
+    }
+
+    /// 選取的放大程度：0 是原本大小，1 是放大完成。放大時稍微衝過頭再回來，取消時縮回 0。
+    var selectionAmount: CGFloat {
+        guard let selection else { return 0 }
+        let t = min(1, max(0, CGFloat(now.timeIntervalSince(selection.start) / Self.selectionOpenTime)))
+        let opened = 1 + 2.2 * pow(t - 1, 3) + 1.2 * pow(t - 1, 2)
+        guard let closing = selection.closing else { return opened }
+        let c = min(1, max(0, CGFloat(now.timeIntervalSince(closing) / Self.selectionCloseTime)))
+        return opened * (1 - c * c * (3 - 2 * c))
+    }
+
+    /// 取消選取：播完收合動畫才清掉
+    private func cancelSelection() {
+        guard selection?.closing == nil else { return }
+        selection?.closing = now
+    }
+
+    /// 刪掉選取的東西。筆跡在原地淡出；火柴人在線上時掉回地面。
+    private func deleteSelection() {
+        guard let id = selection?.id else { return }
+        selection = nil
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        let item = items.remove(at: index)
+        fade(item)
+        if case .ink = item.shape {
+            // 線的編號會變，正在走的路線不能再用
+            rebuildLineMap(markNew: false)
+            if trip != nil { dropToGround(now: now) }
+        }
         saveSandbox()
     }
 
@@ -574,6 +711,7 @@ final class DeskWorld {
     /// 觸控被系統取消（例如 App 進入背景）：丟掉畫到一半的筆畫
     func fingerCancelled() {
         fingerDown = false
+        pressCandidate = nil
         liveStroke = []
         liveStrokeLength = 0
         if case .grabbing(let id) = touch { release(id, thrown: false) }
@@ -952,7 +1090,7 @@ final class DeskWorld {
             if !saidPauseInkOut { showBanner("這次暫停的墨水用完了") }
             saidPauseInkOut = true
         } else {
-            if !saidInkOut { showBanner("墨水用盡，等電池回充") }
+            if !saidInkOut { showBanner("墨水用完了，等電池充回來") }
             saidInkOut = true
         }
         logger.info("ink out pause=\(duringPause)")
@@ -1386,6 +1524,8 @@ final class DeskWorld {
         }
         mode = newMode
         items = []
+        selection = nil
+        pressCandidate = nil
         panel = nil
         pendingPress = nil
         pressDeadline = .distantFuture
@@ -1459,6 +1599,7 @@ final class DeskWorld {
             stickman.place(x: range.lowerBound + 36)
             isPlaced = true
             restoreSandbox(layout: layout)
+            if !game.tips.isWelcomeDone, mode == .sandbox { welcome = Welcome(start: now) }
         }
         // 放在暫停和對抗模式的提早結束之前：任何模式都要記下時間
         stepAwayClock(now: now, layout: layout)
@@ -1479,6 +1620,16 @@ final class DeskWorld {
             }
             ringOpacity = 0
             return
+        }
+
+        if let closing = welcome?.closing, now.timeIntervalSince(closing) >= Welcome.closeTime { welcome = nil }
+        if let candidate = pressCandidate, fingerDown, now.timeIntervalSince(candidate.start) >= Self.longPressDelay {
+            beginSelection(candidate)
+        }
+        if let selection, !items.contains(where: { $0.id == selection.id }) {
+            self.selection = nil
+        } else if let closing = selection?.closing, now.timeIntervalSince(closing) >= Self.selectionCloseTime {
+            selection = nil
         }
 
         moveHeldItem(dt: dt, now: now)
@@ -1535,7 +1686,8 @@ final class DeskWorld {
         if isWatchingFinger { stickman.watch(fingerPoint) }
         var isDrawing = false
         if case .drawing = touch { isDrawing = true }
-        let showRing = fingerDown && isDrawing && liveStrokeLength < StrokeClassifier.minimumLength
+        // 按在畫好的東西上時不顯示，長按成立時那一筆會放大
+        let showRing = fingerDown && isDrawing && liveStrokeLength < StrokeClassifier.minimumLength && pressCandidate == nil
         ringOpacity += ((showRing ? 1 : 0) - ringOpacity) * min(1, 10 * dt)
 
         updateActivity(now: now, dt: dt, range: range, floor: layout.floorRange, isWatchingFinger: isWatchingFinger)
