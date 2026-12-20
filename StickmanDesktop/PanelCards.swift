@@ -130,6 +130,15 @@ struct StoryCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             PanelHeader(title: title, amount: shown(0))
+                // 右上角的「重看開場」：大小、位置和 DeskLayout.storyReplayFrame 一樣，點擊由 DeskWorld 依那個位置判斷
+                .overlay(alignment: .trailing) {
+                    Text("重看開場")
+                        .font(.system(size: 13, weight: .semibold))
+                        .frame(width: 92, height: 30)
+                        .background(Color.ink.opacity(0.07), in: Capsule())
+                        .modifier(PanelAppear(amount: shown(0)))
+                        .padding(.trailing, -2)
+                }
                 .padding(.bottom, 16)
             VStack(alignment: .leading, spacing: 12) {
                 ForEach(Array(NotebookStory.lines.enumerated()), id: \.offset) { index, line in
@@ -142,7 +151,7 @@ struct StoryCardView: View {
                 }
             }
             Spacer(minLength: 0)
-            PanelFooter(text: "點一下關閉", amount: shown(NotebookStory.lines.count + 1))
+            PanelFooter(text: "點其他地方關閉", amount: shown(NotebookStory.lines.count + 1))
         }
         .foregroundStyle(Color.ink)
         .padding(.horizontal, 20)
@@ -188,126 +197,3 @@ struct PanelRow: View {
     }
 }
 
-/// 第一次打開時歡迎畫面上的文字
-enum WelcomeText {
-    static let title = "破格火柴人"
-    static let subtitle = "這裡是遊樂場，畫東西給火柴人玩"
-    /// 每一列的圖示（SF Symbol 名稱，nil 是 icon 名稱前的藍點）和說明
-    static let rows: [(symbol: String?, text: String)] = [
-        ("scribble", "畫的線會留在桌面上，火柴人會爬上去走走"),
-        ("circle", "畫個圓會變成球，畫個方框會變成箱子，可以拖著走或丟出去"),
-        ("hand.tap", "長按畫好的東西就能刪掉"),
-        (nil, "名稱前有藍點的 icon，點了火柴人會去幫你打開"),
-    ]
-    static let callout = "點「遊樂場」可以換到對抗模式"
-    static let footer = "點一下開始"
-}
-
-/// 第一次打開時的歡迎畫面：一張卡片說明遊樂場的玩法，下面有指向模式切換按鈕的提示。
-/// 碰一下關閉，由 DeskWorld 判斷。
-struct WelcomeView: View {
-    let layout: DeskLayout
-    let world: DeskWorld
-
-    var body: some View {
-        if let welcome = world.welcome {
-            let reveal = CGFloat(min(1, max(0, world.now.timeIntervalSince(welcome.start) / DeskWorld.Welcome.openTime)))
-            let hide = CGFloat(welcome.closing.map {
-                min(1, max(0, world.now.timeIntervalSince($0) / DeskWorld.Welcome.closeTime))
-            } ?? 0)
-            // 卡片本身在前一半時間淡入，關閉時淡出
-            let cardShown = smoothstep(0, 0.45, reveal) * (1 - smoothstep(0, 1, hide))
-            let card = layout.welcomeFrame
-            let callout = layout.welcomeCalloutFrame
-            let pill = layout.pageDotsFrame
-            // 模式切換按鈕外面一圈一直往外擴散，提示可以按
-            let pulse = CGFloat(world.now.timeIntervalSince(welcome.start).truncatingRemainder(dividingBy: 1.6) / 1.6)
-
-            ZStack(alignment: .topLeading) {
-                Color.ink.opacity(0.28 * cardShown)
-                    .frame(width: layout.size.width, height: layout.size.height)
-
-                content(reveal: reveal, hide: hide)
-                    .frame(width: card.width, height: card.height, alignment: .topLeading)
-                    .background(Color.paper, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-                    .overlay { RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(Color.ink.opacity(0.12), lineWidth: 1) }
-                    .shadow(color: Color.ink.opacity(0.2 * cardShown), radius: 22, y: 10)
-                    .scaleEffect(0.94 + 0.06 * cardShown)
-                    .opacity(cardShown)
-                    .position(x: card.midX, y: card.midY)
-
-                // 模式切換按鈕畫在變暗的那一層上面，才看得清楚
-                PageDotsView(layout: layout, mode: world.mode)
-                    .opacity(cardShown)
-                Capsule()
-                    .stroke(Color.newDot.opacity((1 - pulse) * 0.9 * cardShown), lineWidth: 2)
-                    .frame(width: pill.width + 6 + 18 * pulse, height: pill.height + 6 + 18 * pulse)
-                    .position(x: pill.midX, y: pill.midY)
-
-                VStack(spacing: 0) {
-                    Text(WelcomeText.callout)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color.ink.opacity(0.85))
-                        .padding(.horizontal, 14)
-                        .frame(height: 30)
-                        .background(Color.paper, in: Capsule())
-                    Image(systemName: "arrowtriangle.down.fill")
-                        .font(.system(size: 10))
-                        .foregroundStyle(Color.paper)
-                        .offset(y: -3)
-                }
-                .frame(width: callout.width, height: callout.height)
-                .modifier(PanelAppear(amount: shown(WelcomeText.rows.count + 2, reveal: reveal, hide: hide)))
-                .position(x: callout.midX, y: callout.midY)
-            }
-            .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
-        }
-    }
-
-    private func content(reveal: CGFloat, hide: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(WelcomeText.title)
-                    .font(.system(size: 20, weight: .bold))
-                Text(WelcomeText.subtitle)
-                    .font(.system(size: 13, weight: .medium))
-                    .opacity(0.6)
-            }
-            .modifier(PanelAppear(amount: shown(0, reveal: reveal, hide: hide)))
-            .padding(.bottom, 18)
-
-            VStack(alignment: .leading, spacing: 14) {
-                ForEach(Array(WelcomeText.rows.enumerated()), id: \.offset) { index, row in
-                    HStack(alignment: .top, spacing: 12) {
-                        Group {
-                            if let symbol = row.symbol {
-                                Image(systemName: symbol)
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .foregroundStyle(Color.ink.opacity(0.75))
-                            } else {
-                                Circle().fill(Color.newDot).frame(width: 8, height: 8)
-                            }
-                        }
-                        .frame(width: 24, height: 22)
-                        Text(row.text)
-                            .font(.system(size: 15, weight: .medium))
-                            .lineSpacing(3)
-                            .opacity(0.85)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .modifier(PanelAppear(amount: shown(index + 1, reveal: reveal, hide: hide)))
-                }
-            }
-            Spacer(minLength: 0)
-            PanelFooter(text: WelcomeText.footer, amount: shown(WelcomeText.rows.count + 1, reveal: reveal, hide: hide))
-        }
-        .foregroundStyle(Color.ink)
-        .padding(.horizontal, 22)
-        .padding(.top, 22)
-        .padding(.bottom, 14)
-    }
-
-    private func shown(_ index: Int, reveal: CGFloat, hide: CGFloat) -> CGFloat {
-        PanelAppear.shown(index, reveal: reveal, hide: hide)
-    }
-}

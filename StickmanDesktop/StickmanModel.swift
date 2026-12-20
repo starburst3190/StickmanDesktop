@@ -155,6 +155,15 @@ final class StickmanModel {
         runAmount = 0
     }
 
+    /// 直接回到站好的姿勢：沒有動作、沒在走、沒在看東西。開場要把描好的火柴人換成真的火柴人時用。
+    func resetPose() {
+        wantsAction = false
+        actionAmount = 0
+        walkAmount = 0
+        runAmount = 0
+        attention = 0
+    }
+
     /// 眼睛閉著：睡覺時，以及剛醒來起身的前一小段
     var eyesClosed: Bool {
         guard actionAmount > 0.5 else { return false }
