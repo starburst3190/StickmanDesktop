@@ -863,19 +863,25 @@ final class DeskWorld {
         let frame = layout.iconFrame(slot: slot)
         let item = trip?.item ?? map.lineID(of: node)
         let here = CGPoint(x: stickman.x, y: stickman.elevation)
-        if map.isPlatform(node: node), let current = trip, let stay = map.trip(from: node, toAny: [(node, 0)]) {
-            // 站在 icon 上：碰得到的 icon（包括腳下這一個）直接從這裡過去，碰完回到原處
-            let touch = pressTouch(from: here, icon: frame, groundY: layout.groundY)
-            if hypot(touch.feet.x - here.x, touch.feet.y - here.y) <= pressHopFromLine {
-                trip = LineTrip(item: current.item, route: stay, returning: false, press: slot, forPress: true)
-                activity = .pressIcon(slot: slot, start: now, from: here)
-                return
-            }
+        let touchHere = pressTouch(from: here, icon: frame, groundY: layout.groundY)
+        let hopHere = hypot(touchHere.feet.x - here.x, touchHere.feet.y - here.y)
+        // 從這裡直接跳過去，碰完回到這裡
+        let stay = map.canStand(node: node) ? map.trip(from: node, toAny: [(node, 0)]) : nil
+        func pressFromHere(_ stay: LineMap.Trip) {
+            trip = LineTrip(item: item, route: stay, returning: false, press: slot, forPress: true)
+            activity = .pressIcon(slot: slot, start: now, from: here)
+        }
+        if map.isPlatform(node: node), let stay, hopHere <= pressHopFromLine {
+            // 站在 icon 上：碰得到的 icon（包括腳下這一個）直接從這裡過去
+            return pressFromHere(stay)
         }
         if let route = map.trip(from: node, toAny: launchTargets(map, icon: frame, groundY: layout.groundY,
                                                                  maxHop: pressHopFromLine)) {
             trip = LineTrip(item: map.lineID(of: route.end), route: route, returning: false, press: slot, forPress: true)
             pressDeadline = now.addingTimeInterval(pressPatience + travelTime(route))
+        } else if let stay, hopHere < groundPressHop(icon: frame, layout: layout) {
+            // 附近沒有更好的起跳點，但從這裡跳比回到地面再跳近（例如站在下面一排 icon 上點上面的 icon）
+            return pressFromHere(stay)
         } else if pressTouch(from: here, icon: frame, groundY: layout.groundY).kind == .below,
                   abs(here.x - frame.midX) <= 90 {
             // 線上沒有站得住的起跳點（例如整條都是陡的），但 icon 就在上方不遠：直接跳上去，碰完落回地面
@@ -890,6 +896,13 @@ final class DeskWorld {
             return dropToGround(now: now)
         }
         beginLeg(0, now: now, range: layout.walkRange)
+    }
+
+    /// 從地面跳去碰這個 icon 要跳多遠：站在 icon 正下方（走得到的範圍內）起跳
+    private func groundPressHop(icon frame: CGRect, layout: DeskLayout) -> CGFloat {
+        let from = CGPoint(x: min(max(frame.midX, layout.walkRange.lowerBound), layout.walkRange.upperBound), y: 0)
+        let feet = pressTouch(from: from, icon: frame, groundY: layout.groundY).feet
+        return hypot(feet.x - from.x, feet.y - from.y)
     }
 
     /// 火柴人站在箱子上：離 icon 下方不遠就直接跳上去，否則先跳下箱子

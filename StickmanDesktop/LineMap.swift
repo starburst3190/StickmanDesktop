@@ -361,6 +361,13 @@ struct LineMap {
         }
     }
 
+    /// 站得住的節點：不陡的線上，或 icon 上緣
+    func canStand(node: Int) -> Bool {
+        guard position.indices.contains(node), standable[node] else { return false }
+        if platformLines.contains(nodeLine[node]) { return true }
+        return paths[nodeLine[node]].steepness(at: CGFloat(nodeIndex[node]) * LinePath.spacing) < 0.5
+    }
+
     func point(of node: Int) -> CGPoint { position[node] }
 
     /// 從地面走得到這個節點。reachable 是以整條線算的，同一條線上可能有一段走不到（例如中間穿過 dock）。
