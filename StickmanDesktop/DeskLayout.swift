@@ -126,6 +126,13 @@ struct DeskLayout {
         return CGRect(x: x, y: bottom - height, width: width, height: height)
     }
 
+    /// 開場右上角的「跳過」：在狀態列和第一排 icon 中間
+    var welcomeSkipFrame: CGRect {
+        let width: CGFloat = 64, height: CGFloat = 30
+        let midY = (statusBarMidY + gridTop) / 2
+        return CGRect(x: size.width - 20 - width, y: midY - height / 2, width: width, height: height)
+    }
+
     /// 長按選取時的「刪除」按鈕：在按的位置上方，太靠近螢幕上緣時放到下方
     func deleteButtonFrame(near point: CGPoint) -> CGRect {
         let width: CGFloat = 84, height: CGFloat = 36, gap: CGFloat = 36

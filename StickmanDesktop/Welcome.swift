@@ -3,6 +3,7 @@ import SwiftUI
 /// 開場的文字
 enum WelcomeText {
     static let title = "破格火柴人"
+    static let skip = "跳過"
     static let instruction = "沿著虛線描出火柴人"
     /// 火柴人活過來之後一句一句說的話
     static let lines: [String] = [
@@ -146,6 +147,17 @@ struct WelcomeFlow {
     let smallFeet: CGPoint
     var phase: Phase = .tracing
     var traced: [Traced] = []
+    /// 按了「跳過」時的樣子：收起來的 closeTime 內從這裡淡出
+    struct Skip {
+        /// 按下時縮小到哪裡、標題還剩多少
+        var shrink: CGFloat
+        var title: CGFloat
+        /// 按下時還在描（虛線要一起淡出）
+        var tracing: Bool
+        /// 按下時正在說的那一句，沒在說話是 nil
+        var line: Int?
+    }
+    private(set) var skipped: Skip?
     /// 正在畫的一筆
     var live: [CGPoint] = []
     /// 不算的筆畫，淡出中
@@ -194,6 +206,23 @@ struct WelcomeFlow {
             break
         }
         return false
+    }
+
+    /// 按「跳過」：直接收起來。已經在收了就不理，回傳 false。
+    mutating func skip(now: Date) -> Bool {
+        if case .closing = phase { return false }
+        var line: Int?
+        if case .talking(let current, _) = phase { line = current }
+        skipped = Skip(shrink: shrink(now: now), title: titleAmount(now: now), tracing: phase == .tracing, line: line)
+        live = []
+        phase = .closing(start: now)
+        return true
+    }
+
+    /// 收起來的時候整個開場淡出的程度：跳過時從 1 到 0，平常（最後一句點掉）一直是 1
+    func fade(now: Date) -> CGFloat {
+        guard case .closing(let start) = phase, skipped != nil else { return 1 }
+        return 1 - smoothstep(0, 1, CGFloat(now.timeIntervalSince(start) / Self.closeTime))
     }
 
     mutating func touchMoved(to point: CGPoint) {
@@ -273,6 +302,7 @@ struct WelcomeFlow {
 
     /// 標題和說明文字：描完就在 0.3 秒內淡掉，不和縮小中的火柴人、icon 疊在一起
     func titleAmount(now: Date) -> CGFloat {
+        if case .closing = phase { return skipped?.title ?? 0 }
         guard case .alive(let start) = phase else { return phase == .tracing ? 1 : 0 }
         return 1 - smoothstep(0, 1, CGFloat(now.timeIntervalSince(start) / 0.3))
     }
@@ -283,7 +313,8 @@ struct WelcomeFlow {
         case .tracing: return 0
         case .alive(let start):
             return smoothstep(0, 1, CGFloat((now.timeIntervalSince(start) - Self.pauseBeforeShrink) / Self.shrinkTime))
-        case .talking, .closing: return 1
+        case .talking: return 1
+        case .closing: return skipped?.shrink ?? 1
         }
     }
 }
@@ -302,19 +333,21 @@ struct WelcomeView: View {
             let now = world.now
             let opening = smoothstep(0, 1, CGFloat(now.timeIntervalSince(flow.start) / WelcomeFlow.openTime))
             let shrink = flow.shrink(now: now)
-            // 紙色的底在縮小的時候退掉
-            let sheet = opening * (1 - shrink)
+            let fade = flow.fade(now: now)
+            // 紙色的底在縮小的時候退掉；按了跳過就一起淡出
+            let sheet = opening * (1 - shrink) * fade
             ZStack(alignment: .topLeading) {
                 // 描的時候是一張不透明的紙，標題不會和底下的 icon 名稱疊在一起
                 Color.paper.opacity(sheet)
                     .frame(width: layout.size.width, height: layout.size.height)
-                if flow.hidesStickman(now: now) {
-                    titles(flow: flow, amount: opening * flow.titleAmount(now: now))
+                if flow.hidesStickman(now: now) || (flow.skipped != nil && shrink < 1) {
+                    titles(flow: flow, amount: opening * flow.titleAmount(now: now) * fade)
                     Canvas { context, _ in drawFigure(flow, now: now, in: &context) }
                         .frame(width: layout.size.width, height: layout.size.height)
-                        .opacity(opening)
+                        .opacity(opening * fade)
                 }
                 bubble(flow: flow, now: now)
+                skipButton(opening: opening * fade)
             }
             .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
             .allowsHitTesting(false)
@@ -364,8 +397,8 @@ struct WelcomeView: View {
         let limb = StrokeStyle(lineWidth: Self.limbWidth * thick, lineCap: .round, lineJoin: .round)
         let headLine = Self.headWidth * thick
 
-        // 還沒描的段：虛線。正在描的那段是藍色，之後的段淡淡的。
-        if case .tracing = flow.phase {
+        // 還沒描的段：虛線。正在描的那段是藍色，之後的段淡淡的。描到一半按跳過時跟著淡出。
+        if flow.phase == .tracing || flow.skipped?.tracing == true {
             for part in WelcomeFigure.Part.allCases where part.rawValue >= flow.traced.count {
                 let isCurrent = part.rawValue == flow.traced.count
                 let pulse = 0.75 + 0.25 * sin(CGFloat(now.timeIntervalSince(flow.start)) * 4)
@@ -480,12 +513,35 @@ struct WelcomeView: View {
             bubbleView(line: line, amount: smoothstep(0, 1, CGFloat(now.timeIntervalSince(start) / 0.25)),
                        pulse: line == WelcomeText.modeLine, now: now)
         case .closing(let start):
-            bubbleView(line: WelcomeFlow.lineCount - 1,
-                       amount: 1 - smoothstep(0, 1, CGFloat(now.timeIntervalSince(start) / WelcomeFlow.closeTime)),
-                       pulse: false, now: now)
+            // 最後一句點掉，或說話中按跳過：那一句收起來。描的時候按跳過沒有泡泡。
+            if let line = flow.skipped == nil ? WelcomeFlow.lineCount - 1 : flow.skipped?.line {
+                bubbleView(line: line,
+                           amount: 1 - smoothstep(0, 1, CGFloat(now.timeIntervalSince(start) / WelcomeFlow.closeTime)),
+                           pulse: false, now: now)
+            }
         case .tracing, .alive:
             EmptyView()
         }
+    }
+
+    /// 右上角的「跳過」，開場的每個階段都在（最後一句點掉之後跟著收起來）
+    @ViewBuilder
+    private func skipButton(opening: CGFloat) -> some View {
+        if world.welcome.map({ $0.skipped != nil || !isClosing($0.phase) }) == true {
+            let frame = layout.welcomeSkipFrame
+            Text(WelcomeText.skip)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Color.ink.opacity(0.7))
+                .frame(width: frame.width, height: frame.height)
+                .background(Color.ink.opacity(0.07), in: Capsule())
+                .position(x: frame.midX, y: frame.midY)
+                .opacity(opening)
+        }
+    }
+
+    private func isClosing(_ phase: WelcomeFlow.Phase) -> Bool {
+        if case .closing = phase { return true }
+        return false
     }
 
     private func bubbleView(line: Int, amount: CGFloat, pulse: Bool, now: Date) -> some View {

@@ -401,8 +401,13 @@ final class DeskWorld {
             liveStroke = []
             liveStrokeLength = 0
             if welcome != nil {
-                // 開場中：描火柴人或換下一句對話。不畫到桌面上、不抓東西、不按任何按鈕。
+                // 開場中：按「跳過」直接收起來；其他地方是描火柴人或換下一句對話。
+                // 不畫到桌面上、不抓東西、不按任何其他按鈕。
                 touch = .welcome
+                if let layout, layout.welcomeSkipFrame.insetBy(dx: -8, dy: -8).contains(point), welcome?.skip(now: now) == true {
+                    game.tips.finishWelcome()
+                    return
+                }
                 if welcome?.touchDown(at: point, now: now) == true { game.tips.finishWelcome() }
                 return
             }
