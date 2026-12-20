@@ -552,6 +552,8 @@ struct IconPanelView: View {
                         AwayCardView(title: icon.name, layout: layout, world: world, reveal: opening, hide: closing)
                     case .story:
                         StoryCardView(title: icon.name, reveal: opening, hide: closing)
+                    case .video:
+                        VideoCardView(title: icon.name, layout: layout, reveal: opening, hide: closing)
                     }
                 }
                     .frame(width: to.width, height: to.height)

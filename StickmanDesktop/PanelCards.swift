@@ -12,6 +12,15 @@ enum NotebookStory {
     ]
 }
 
+/// 「影片」面板的內容：啟發這個 App 的動畫
+enum VideoLink {
+    static let url = URL(string: "https://www.youtube.com/watch?v=npTC6b5-yvM")!
+    static let title = "Animator vs. Animation"
+    static let author = "Alan Becker"
+    static let line = "筆記裡提到的那部動畫：動畫師畫了一個火柴人，火柴人反過來跟他打起來。"
+    static let button = "在 YouTube 看"
+}
+
 /// 面板最上面一列：左邊留 40 點給從格線移過來的 icon，右邊是標題（和小字說明）
 struct PanelHeader: View {
     let title: String
@@ -157,6 +166,80 @@ struct StoryCardView: View {
         .padding(.horizontal, 20)
         .padding(.top, 18)
         .padding(.bottom, 14)
+    }
+
+    private func shown(_ index: Int) -> CGFloat {
+        PanelAppear.shown(index, reveal: reveal, hide: hide)
+    }
+}
+
+/// 「影片」面板：影片名稱、作者、一句說明，和連到 YouTube 的按鈕。
+/// 按鈕畫在 DeskLayout.videoWatchFrame 的位置，點擊由 DeskWorld 依同一個位置判斷。
+struct VideoCardView: View {
+    let title: String
+    let layout: DeskLayout
+    var reveal: CGFloat = 1
+    var hide: CGFloat = 0
+
+    var body: some View {
+        let panel = layout.panelFrame(for: .video)
+        let button = layout.videoWatchFrame
+        ZStack(alignment: .topLeading) {
+            VStack(alignment: .leading, spacing: 0) {
+                PanelHeader(title: title, amount: shown(0))
+                    .padding(.bottom, 16)
+                // 播放畫面：深色的框和播放鍵，用程式畫，不用影片的截圖
+                ZStack {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color.ink.opacity(0.88))
+                    Circle()
+                        .fill(Color.paper)
+                        .frame(width: 44, height: 44)
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(Color.ink)
+                        .offset(x: 2)
+                }
+                .frame(height: 96)
+                .modifier(PanelAppear(amount: shown(1)))
+                .padding(.bottom, 12)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(VideoLink.title)
+                        .font(.system(size: 16, weight: .bold))
+                    Text(VideoLink.author)
+                        .font(.system(size: 12, weight: .medium))
+                        .opacity(0.55)
+                }
+                .modifier(PanelAppear(amount: shown(2)))
+                .padding(.bottom, 10)
+                Text(VideoLink.line)
+                    .font(.system(size: 14, weight: .medium))
+                    .lineSpacing(3)
+                    .opacity(0.85)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .modifier(PanelAppear(amount: shown(3)))
+                Spacer(minLength: 0)
+                PanelFooter(text: "點其他地方關閉", amount: shown(5))
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 18)
+            .padding(.bottom, 14)
+
+            // 會離開 App，所以加上往外的箭頭
+            HStack(spacing: 6) {
+                Text(VideoLink.button)
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 12, weight: .bold))
+            }
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(Color.paper)
+            .frame(width: button.width, height: button.height)
+            .background(Color.ink.opacity(0.85), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .modifier(PanelAppear(amount: shown(4)))
+            .position(x: button.midX - panel.minX, y: button.midY - panel.minY)
+        }
+        .frame(width: panel.width, height: panel.height, alignment: .topLeading)
+        .foregroundStyle(Color.ink)
     }
 
     private func shown(_ index: Int) -> CGFloat {

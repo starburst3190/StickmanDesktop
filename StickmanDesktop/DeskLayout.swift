@@ -151,11 +151,16 @@ struct DeskLayout {
     /// 筆記面板的高度。文字比較多，比其他面板高。
     static let storyPanelHeight: CGFloat = 470
 
-    /// 各個 icon 展開的面板。筆記比較高，但下緣至少離 dock 20 點。
+    /// 各個 icon 展開的面板。筆記和影片比較高，但下緣至少離 dock 20 點。
     func panelFrame(for feature: DeskWorld.IconFeature) -> CGRect {
         var frame = panelFrame
-        if feature == .story {
-            frame.size.height = min(Self.storyPanelHeight, dockFrame.minY - 20 - frame.minY)
+        let height: CGFloat? = switch feature {
+        case .story: Self.storyPanelHeight
+        case .video: Self.videoPanelHeight
+        case .stats, .away: nil
+        }
+        if let height {
+            frame.size.height = min(height, dockFrame.minY - 20 - frame.minY)
         }
         return frame
     }
@@ -165,6 +170,16 @@ struct DeskLayout {
         let panel = panelFrame(for: .story)
         let width: CGFloat = 92, height: CGFloat = 30
         return CGRect(x: panel.maxX - 18 - width, y: panel.minY + 18 + (40 - height) / 2, width: width, height: height)
+    }
+
+    /// 影片面板的高度
+    static let videoPanelHeight: CGFloat = 372
+
+    /// 影片面板下方的「在 YouTube 看」，在「點其他地方關閉」上面
+    var videoWatchFrame: CGRect {
+        let panel = panelFrame(for: .video)
+        let height: CGFloat = 44
+        return CGRect(x: panel.minX + 20, y: panel.maxY - 14 - 14 - 12 - height, width: panel.width - 40, height: height)
     }
 
     /// 時鐘面板上「假裝離開了多久」那一排按鈕的第 index 個（順序和 PretendAway.allCases 一樣），在面板下半部

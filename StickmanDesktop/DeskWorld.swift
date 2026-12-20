@@ -77,18 +77,24 @@ final class DeskWorld {
         case away
         /// 「筆記」：這個 App 的由來
         case story
+        /// 「影片」：啟發這個 App 的動畫，按鈕連到 YouTube
+        case video
     }
 
     /// 在沙盒裡點了會讓火柴人去按的 icon（格線上的位置）和按到之後打開的面板。其他 icon 點了只會晃一下。
     static let iconFeatures: [Int: IconFeature] = [
         0: .story,
         5: .away,
+        9: .video,
         AppIcon.grid.count - 1: .stats,
     ]
     /// 「收藏」那一格
     static let pressableSlot = AppIcon.grid.count - 1
 
     private(set) var panel: IconPanel?
+    /// 要用系統打開的網址（影片面板的「在 YouTube 看」）。畫面打開之後呼叫 linkOpened() 清掉。
+    private(set) var linkToOpen: URL?
+    func linkOpened() { linkToOpen = nil }
     /// 玩家點了這一格的 icon，火柴人還沒按到
     @ObservationIgnored private var pendingPress: Int?
     /// 過了這個時間還沒按到（例如一直被打下來），面板直接打開
@@ -421,6 +427,9 @@ final class DeskWorld {
                 } else if panel.closing == nil, panel.feature == .story, let layout, layout.storyReplayFrame.contains(point) {
                     closePanel()
                     startWelcome(layout: layout)
+                } else if panel.closing == nil, panel.feature == .video, let layout, layout.videoWatchFrame.contains(point) {
+                    closePanel()
+                    linkToOpen = VideoLink.url
                 } else {
                     closePanel()
                 }

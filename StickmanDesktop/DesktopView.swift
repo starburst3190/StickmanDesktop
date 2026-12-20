@@ -6,6 +6,7 @@ struct DesktopView: View {
     /// 手指按著時為 true。手勢結束或被系統取消時會自動變回 false。
     @GestureState private var isTouching = false
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         GeometryReader { proxy in
@@ -49,6 +50,12 @@ struct DesktopView: View {
         .sensoryFeedback(.impact(weight: .medium), trigger: world.selectionCount)
         .onChange(of: isTouching) { _, touching in
             if !touching { world.fingerLifted() }
+        }
+        // 影片面板的「在 YouTube 看」：交給系統打開（有 YouTube App 就用 App）
+        .onChange(of: world.linkToOpen) { _, url in
+            guard let url else { return }
+            world.linkOpened()
+            openURL(url)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
