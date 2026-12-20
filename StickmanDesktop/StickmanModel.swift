@@ -27,6 +27,10 @@ enum StickmanAction: Equatable {
     case climb(phase: CGFloat)
     /// 坐在地上或線上，一腳伸直一腳屈起，後手撐地。time 是坐下之後的秒數，身體跟著呼吸起伏。
     case sit(time: CGFloat)
+    /// 歡呼完坐下：從舉手站著慢慢變成坐姿。time 是經過的秒數，整段 sitDownDuration 秒。
+    case sitDown(time: CGFloat)
+    /// 從坐姿慢慢站起來。time 是經過的秒數，整段 standUpDuration 秒。
+    case standUp(time: CGFloat)
     /// 側躺睡覺，眼睛閉著。time 是經過的秒數，用來呼吸起伏。
     case sleep(time: CGFloat)
     /// 睡醒：先從躺著起身，再雙手往上伸懶腰，最後放下。time 是經過的秒數，整段 wakeDuration 秒。
@@ -44,6 +48,12 @@ extension StickmanAction {
     static let headShakeDuration: CGFloat = 1.1
     /// 從坐姿站起來要多久
     static let riseDuration: CGFloat = 0.4
+    /// 歡呼完坐下要多久
+    static let sitDownDuration: CGFloat = 0.6
+    /// 坐著站起來（之後要走開）要多久
+    static let standUpDuration: CGFloat = 0.5
+    /// cheer 動作在這個時間結束，sitDown 從這時的姿勢開始
+    static let cheerDuration: CGFloat = 1.4
 }
 
 /// 火柴人的身體：位置、朝向和姿勢。要做什麼由 DeskWorld 決定，這裡只負責做出來。
@@ -224,6 +234,20 @@ final class StickmanModel {
     }
 
     /// 把基本姿勢改成目前動作的姿勢
+    /// 舉起雙手歡呼的姿勢
+    private static func cheering(_ base: StickmanPose, time: CGFloat) -> StickmanPose {
+        var pose = base
+        let wave = 0.15 * sin(time * 9)
+        pose.lean = 0
+        pose.frontThigh = 0.26; pose.frontShin = 0.26
+        pose.backThigh = -0.26; pose.backShin = -0.26
+        pose.frontUpperArm = 2.6 + wave
+        pose.frontForearm = 2.85 + wave
+        pose.backUpperArm = -2.6 + wave
+        pose.backForearm = -2.85 + wave
+        return pose
+    }
+
     private func actionPose(from base: StickmanPose) -> StickmanPose {
         var pose = base
         switch action {
@@ -272,14 +296,17 @@ final class StickmanModel {
             pose.backForearm = 1.35
 
         case .cheer(let time):
-            let wave = 0.15 * sin(time * 9)
-            pose.lean = 0
-            pose.frontThigh = 0.26; pose.frontShin = 0.26
-            pose.backThigh = -0.26; pose.backShin = -0.26
-            pose.frontUpperArm = 2.6 + wave
-            pose.frontForearm = 2.85 + wave
-            pose.backUpperArm = -2.6 + wave
-            pose.backForearm = -2.85 + wave
+            pose = Self.cheering(base, time: time)
+
+        case .sitDown(let time):
+            // 手放下、膝蓋彎下去、身體往後坐
+            let amount = smoothstep(0, StickmanAction.sitDownDuration, time)
+            pose = Self.cheering(base, time: StickmanAction.cheerDuration)
+                .blended(with: StickmanPose.sitting(breath: 0), amount: amount)
+
+        case .standUp(let time):
+            let amount = smoothstep(0, StickmanAction.standUpDuration, time)
+            pose = StickmanPose.sitting(breath: 0).blended(with: base, amount: amount)
 
         case .jump(let progress):
             let tuck = sin(progress * .pi)

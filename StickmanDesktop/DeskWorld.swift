@@ -335,6 +335,14 @@ final class DeskWorld {
     @ObservationIgnored private var trip: LineTrip?
 
     /// 正在走的路線：去 item 那條線，或從那裡回地面
+    /// 每個 icon 上緣（路線圖裡的平台）的 id
+    private static let iconTopIDs = AppIcon.grid.indices.map { _ in UUID() }
+    /// 跳上 icon 之後，到第幾秒才下來：前 1.4 秒歡呼，接著坐下、坐著，最後站起來
+    static let iconSitUntil: TimeInterval = 7
+    /// 在 icon 上坐好的時間（歡呼加坐下）
+    static let iconSitDoneAt = Double(StickmanAction.cheerDuration + StickmanAction.sitDownDuration)
+    /// 在 icon 上開始站起來的時間
+    static let iconStandUpAt = iconSitUntil - Double(StickmanAction.standUpDuration)
     private struct LineTrip {
         let item: UUID
         var route: LineMap.Trip
@@ -694,8 +702,15 @@ final class DeskWorld {
         for item in items {
             if case .ink = item.shape { lines.append((item.id, item.worldPoints)) }
         }
-        let map = LineMap(lines: lines, groundY: layout.groundY, floor: layout.walkRange)
-        itemSurfaces = map.paths.map { DeskItem.Surface(points: $0.points) }
+        // 格子裡每個 icon 的上緣：左右各內縮 10 點避開圓角
+        let tops = AppIcon.grid.indices.map { slot -> (id: UUID, points: [CGPoint]) in
+            let frame = layout.iconFrame(slot: slot)
+            return (Self.iconTopIDs[slot], [CGPoint(x: frame.minX + 10, y: frame.minY), CGPoint(x: frame.maxX - 10, y: frame.minY)])
+        }
+        let map = LineMap(lines: lines, groundY: layout.groundY, floor: layout.walkRange, platforms: tops)
+        // 球和箱子只碰畫的線，不停在 icon 上（停在上面會擋住點 icon）
+        let drawn = Set(lines.map(\.id))
+        itemSurfaces = map.paths.filter { drawn.contains($0.id) }.map { DeskItem.Surface(points: $0.points) }
         // 線變了：停在半空的球和箱子重新落下，底下的線還在的話會停回原處
         for index in items.indices where items[index].isResting && items[index].holder == .none
             && items[index].heightAboveGround(groundY: layout.groundY) > 1 {
@@ -848,6 +863,15 @@ final class DeskWorld {
         let frame = layout.iconFrame(slot: slot)
         let item = trip?.item ?? map.lineID(of: node)
         let here = CGPoint(x: stickman.x, y: stickman.elevation)
+        if map.isPlatform(node: node), let current = trip, let stay = map.trip(from: node, toAny: [(node, 0)]) {
+            // 站在 icon 上：碰得到的 icon（包括腳下這一個）直接從這裡過去，碰完回到原處
+            let touch = pressTouch(from: here, icon: frame, groundY: layout.groundY)
+            if hypot(touch.feet.x - here.x, touch.feet.y - here.y) <= pressHopFromLine {
+                trip = LineTrip(item: current.item, route: stay, returning: false, press: slot, forPress: true)
+                activity = .pressIcon(slot: slot, start: now, from: here)
+                return
+            }
+        }
         if let route = map.trip(from: node, toAny: launchTargets(map, icon: frame, groundY: layout.groundY,
                                                                  maxHop: pressHopFromLine)) {
             trip = LineTrip(item: map.lineID(of: route.end), route: route, returning: false, press: slot, forPress: true)
@@ -1985,26 +2009,45 @@ final class DeskWorld {
             if let slot = pendingPress, !current.forPress {
                 return pressFromLine(slot, node: current.route.end)
             }
+            // 終點在 icon 上：歡呼完坐下來，多待一會兒
+            let onIcon = !hanging && !current.returning && map.isPlatform(node: current.route.end)
+            var elapsed = now.timeIntervalSince(start)
             if let panel, panel.closing == nil, let layout, !hanging {
-                // 面板開著：站在線上看它，關掉之後才下去
-                stickman.setAction(.none)
                 let frame = layout.panelFrame(for: panel.feature)
                 stickman.face(toward: frame.midX)
                 stickman.watch(CGPoint(x: frame.midX, y: frame.midY))
-                activity = .restOnLine(start: now.addingTimeInterval(-1.4), hanging: false, phase: phase)
-                return
+                if onIcon {
+                    // 在 icon 上：照平常的順序坐下，坐著看面板，關掉之後才站起來
+                    if elapsed >= Self.iconStandUpAt - 0.05 {
+                        elapsed = Self.iconSitDoneAt
+                        activity = .restOnLine(start: now.addingTimeInterval(-elapsed), hanging: false, phase: phase)
+                    }
+                } else {
+                    // 面板開著：站在線上看它，關掉之後才下去
+                    stickman.setAction(.none)
+                    activity = .restOnLine(start: now.addingTimeInterval(-1.4), hanging: false, phase: phase)
+                    return
+                }
             }
-            let elapsed = now.timeIntervalSince(start)
             if hanging {
                 // 停在陡的地方：抓著線不動
                 stickman.setAction(.climb(phase: phase))
             } else if elapsed < 1.4 {
                 stickman.setAction(.cheer(time: CGFloat(elapsed)))
+            } else if onIcon {
+                // 坐下、坐著、最後站起來再走
+                if elapsed < Self.iconSitDoneAt {
+                    stickman.setAction(.sitDown(time: CGFloat(elapsed - Double(StickmanAction.cheerDuration))))
+                } else if elapsed < Self.iconStandUpAt {
+                    stickman.setAction(.sit(time: CGFloat(elapsed - Self.iconSitDoneAt)))
+                } else {
+                    stickman.setAction(.standUp(time: CGFloat(elapsed - Self.iconStandUpAt)))
+                }
             } else {
                 stickman.setAction(.none)
                 if isWatchingFinger { stickman.face(toward: fingerPoint.x) }
             }
-            if elapsed > 2.8 {
+            if elapsed > (onIcon ? Self.iconSitUntil : 2.8) {
                 if let index = items.firstIndex(where: { $0.id == current.item }) { items[index].isDone = true }
                 // 下來的路線另外算：往下可以跳得比往上多，不一定原路回去
                 guard let down = map.tripDown(from: current.route.end) else { return dropToGround(now: now) }

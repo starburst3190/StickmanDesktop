@@ -154,6 +154,9 @@ struct LineMap {
     let paths: [LinePath]
 
     private let groundY: CGFloat
+    /// icon 上緣當成的平台是 paths 裡的第幾條。平台不是畫的線：火柴人不會特地去、不會坐在上面等，
+    /// 只在爬某條線時，從那條線跳得上去而且比線高，才把終點放在平台上。
+    private let platformLines: Set<Int>
     /// 每條線的第一個節點是第幾個
     private let lineStart: [Int]
     /// 每個節點站不站得上去（低於地面的不行）
@@ -169,9 +172,16 @@ struct LineMap {
     /// 從地面到每個節點的最少花費和上一個節點（-1 是地面）
     private let fromGround: (cost: [CGFloat], previous: [Int])
 
-    init(lines: [(id: UUID, points: [CGPoint])], groundY: CGFloat, floor: ClosedRange<CGFloat>) {
+    /// platforms 是可以站上去的 icon 上緣，每一個是一條平的線
+    init(lines: [(id: UUID, points: [CGPoint])], groundY: CGFloat, floor: ClosedRange<CGFloat>,
+         platforms: [(id: UUID, points: [CGPoint])] = []) {
         self.groundY = groundY
-        paths = lines.compactMap { LinePath(id: $0.id, stroke: $0.points) }
+        let drawn = lines.compactMap { LinePath(id: $0.id, stroke: $0.points) }
+        let tops = platforms.compactMap { LinePath(id: $0.id, stroke: $0.points) }
+        // 平台放在前面：畫新的線時，平台和原本的線在 paths 裡的位置都不變，進行中的路線還能用
+        paths = tops + drawn
+        let platformLines = Set(0..<tops.count)
+        self.platformLines = platformLines
 
         var nodeLine: [Int] = [], nodeIndex: [Int] = [], position: [CGPoint] = [], elevation: [CGFloat] = []
         var lineStart: [Int] = []
@@ -244,6 +254,7 @@ struct LineMap {
         self.edges = edges
         groundNodes = position.indices.filter {
             canStand[$0] && elevation[$0] <= Self.hopReach && floor.contains(position[$0].x)
+                && !platformLines.contains(nodeLine[$0])
         }
         fromGround = Self.cheapest(from: groundNodes.map { ($0, Self.groundCost(elevation[$0])) },
                                    edges: edges, count: position.count)
@@ -253,20 +264,22 @@ struct LineMap {
     var reachable: Set<UUID> {
         var result: Set<UUID> = []
         for node in position.indices where fromGround.cost[node].isFinite
-            && paths[nodeLine[node]].points.count >= Self.shortestDestination {
+            && paths[nodeLine[node]].points.count >= Self.shortestDestination && !platformLines.contains(nodeLine[node]) {
             result.insert(paths[nodeLine[node]].id)
         }
         return result
     }
 
     /// 從地面到這條線上最高點的路線。到不了回傳 nil。
+    /// 從這條線跳得上去的 icon 比線上最高點還高時，終點改在那個 icon 上緣的中間。
     func tripUp(to id: UUID) -> Trip? {
-        guard let line = paths.firstIndex(where: { $0.id == id }),
+        guard let line = paths.firstIndex(where: { $0.id == id }), !platformLines.contains(line),
               paths[line].points.count >= Self.shortestDestination else { return nil }
         let onLine = position.indices.filter { nodeLine[$0] == line && fromGround.cost[$0].isFinite }
         guard let first = onLine.first, let last = onLine.last,
               let cheapest = onLine.map({ fromGround.cost[$0] }).min(),
-              let highest = onLine.max(by: { elevation[$0] < elevation[$1] }) else { return nil }
+              var highest = onLine.max(by: { elevation[$0] < elevation[$1] }) else { return nil }
+        if let top = platformTop(above: highest, via: Set(onLine)) { highest = top }
         // 進入這條線的地方：花費差不多的點裡，選最靠近線的一端的，上去之後可以走完整條
         let arrival = onLine.filter { fromGround.cost[$0] <= cheapest + 6 }
             .min(by: { min($0 - first, last - $0) < min($1 - first, last - $1) }) ?? first
@@ -285,6 +298,40 @@ struct LineMap {
         guard let start = nodes.first, let end = nodes.last else { return nil }
         return Trip(legs: legs(through: nodes), groundPoint: position[start],
                     groundElevation: max(0, elevation[start]), end: end)
+    }
+
+    /// 經過 lineNodes 才到得了、而且比 node 高的平台裡最高的那一個，回傳它中間的節點。
+    /// 一樣高的平台（同一排的 icon）選離 node 最近的。
+    private func platformTop(above node: Int, via lineNodes: Set<Int>) -> Int? {
+        var best: (line: Int, elevation: CGFloat, distance: CGFloat)?
+        for line in platformLines.sorted() {
+            let start = lineStart[line]
+            let count = paths[line].points.count
+            // 平台上任一點的最便宜路線經過這條線，就算這條線上得去
+            let throughLine = (start..<(start + count)).contains { platformNode in
+                guard fromGround.cost[platformNode].isFinite else { return false }
+                var current = platformNode
+                while current >= 0 {
+                    if lineNodes.contains(current) { return true }
+                    current = fromGround.previous[current]
+                }
+                return false
+            }
+            let height = elevation[start]
+            let middle = paths[line].points[paths[line].points.count / 2]
+            let distance = abs(middle.x - position[node].x)
+            guard throughLine, height > elevation[node] + 4 else { continue }
+            if let best, height < best.elevation - 1 || (height <= best.elevation + 1 && distance >= best.distance) { continue }
+            best = (line, height, distance)
+        }
+        guard let best else { return nil }
+        let middle = lineStart[best.line] + paths[best.line].points.count / 2
+        return fromGround.cost[middle].isFinite ? middle : nil
+    }
+
+    /// 這個節點在 icon 上緣（平台）上
+    func isPlatform(node: Int) -> Bool {
+        position.indices.contains(node) && platformLines.contains(nodeLine[node])
     }
 
     /// 從地面到某個節點、花費最少的那一串節點
@@ -307,7 +354,8 @@ struct LineMap {
     /// 站得上去、而且不在陡坡上的節點：火柴人可以站在這裡伸腳或起跳
     var perches: [(node: Int, point: CGPoint)] {
         position.indices.compactMap { node in
-            guard standable[node] else { return nil }
+            // 平台不算：碰 icon 的路線終點必須在畫的線上
+            guard standable[node], !platformLines.contains(nodeLine[node]) else { return nil }
             let steep = paths[nodeLine[node]].steepness(at: CGFloat(nodeIndex[node]) * LinePath.spacing)
             return steep < 0.5 ? (node, position[node]) : nil
         }
