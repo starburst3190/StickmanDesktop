@@ -377,6 +377,21 @@ struct LineMap {
 
     func lineID(of node: Int) -> UUID { paths[nodeLine[node]].id }
 
+    /// 位置剛好在 point 的節點（跳躍的落點用它找回是哪個節點）
+    func node(at point: CGPoint) -> Int? { position.firstIndex(of: point) }
+
+    /// 這個 id 的線現在是 paths 的第幾條
+    func lineIndex(of id: UUID) -> Int? { paths.firstIndex { $0.id == id } }
+
+    /// 節點在自己那條線上是第幾個
+    func indexOnLine(of node: Int) -> Int { nodeIndex[node] }
+
+    /// 某條線（以 id 指定）上的第 index 個節點
+    func node(lineID id: UUID, index: Int) -> Int? {
+        guard let line = lineIndex(of: id), index >= 0, index < paths[line].points.count else { return nil }
+        return lineStart[line] + index
+    }
+
     /// 某條線上離 distance（沿線的距離）最近的節點
     func node(line: Int, distance: CGFloat) -> Int? {
         guard paths.indices.contains(line) else { return nil }
