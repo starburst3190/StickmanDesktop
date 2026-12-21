@@ -623,8 +623,9 @@ struct StatsCardView: View {
             }
             .padding(.bottom, 12)
 
+            // 沒有紀錄時 icon 上沒有紅色數字，那行說明也不顯示
             row(1, "對抗最久撐住", bestScore > 0 ? "\(bestScore) 秒" : "還沒有紀錄",
-                note: "icon 右上角的紅色數字就是這個")
+                note: bestScore > 0 ? "icon 右上角的紅色數字就是這個" : nil)
             row(2, "對抗玩過", "\(stats.games) 場")
             row(3, "總共撐了", Self.duration(stats.secondsSurvived))
             row(4, "畫過", "\(stats.strokes) 筆")
