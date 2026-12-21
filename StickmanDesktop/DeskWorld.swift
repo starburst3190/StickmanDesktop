@@ -1154,8 +1154,11 @@ final class DeskWorld {
 
     // MARK: 離開多久
 
+    /// 第一次打開 App、第一次 update 還沒跑：開場馬上要開始
+    var isWelcomeDue: Bool { !isPlaced && !game.tips.isWelcomeDone && mode == .sandbox }
+
     /// 開始開場：火柴人原本在做的事都停掉，站回地面中間（描的時候先不畫它）
-    private func startWelcome(layout: DeskLayout) {
+    private func startWelcome(layout: DeskLayout, atLaunch: Bool = false) {
         pendingPress = nil
         pressDeadline = .distantFuture
         trip = nil
@@ -1172,7 +1175,7 @@ final class DeskWorld {
         stickman.face(direction: 1)
         stickman.resetPose()
         activity = .wander
-        welcome = WelcomeFlow(start: now, layout: layout, feetX: x)
+        welcome = WelcomeFlow(start: now, layout: layout, feetX: x, coversFromStart: atLaunch)
     }
 
     /// 開場每格：對話時火柴人揮手、看著模式切換按鈕；最後一句收起來之後照常走動
@@ -1902,7 +1905,7 @@ final class DeskWorld {
             stickman.place(x: range.lowerBound + 36)
             isPlaced = true
             restoreSandbox(layout: layout)
-            if !game.tips.isWelcomeDone, mode == .sandbox { startWelcome(layout: layout) }
+            if !game.tips.isWelcomeDone, mode == .sandbox { startWelcome(layout: layout, atLaunch: true) }
         }
         // 放在暫停和對抗模式的提早結束之前：任何模式都要記下時間
         stepAwayClock(now: now, layout: layout)

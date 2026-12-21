@@ -142,6 +142,8 @@ struct WelcomeFlow {
     static let lineCount = WelcomeText.lines.count
 
     let start: Date
+    /// 第一次打開 App 時的開場：紙從第一幀就蓋住桌面，不淡入。從筆記重看時是 false，紙淡入蓋上去。
+    let coversFromStart: Bool
     /// 放大的火柴人腳底的位置，和真的火柴人腳底的位置
     let bigFeet: CGPoint
     let smallFeet: CGPoint
@@ -163,8 +165,9 @@ struct WelcomeFlow {
     /// 不算的筆畫，淡出中
     var rejected: [(points: [CGPoint], start: Date)] = []
 
-    init(start: Date, layout: DeskLayout, feetX: CGFloat) {
+    init(start: Date, layout: DeskLayout, feetX: CGFloat, coversFromStart: Bool = false) {
         self.start = start
+        self.coversFromStart = coversFromStart
         // 放大的火柴人在畫面中間；描完之後斜斜地縮到真的火柴人站的地方
         bigFeet = WelcomeFigure.bigFeet(layout: layout, x: layout.size.width / 2)
         smallFeet = CGPoint(x: feetX, y: layout.groundY)
@@ -335,7 +338,7 @@ struct WelcomeView: View {
             let shrink = flow.shrink(now: now)
             let fade = flow.fade(now: now)
             // 紙色的底在縮小的時候退掉；按了跳過就一起淡出
-            let sheet = opening * (1 - shrink) * fade
+            let sheet = (flow.coversFromStart ? 1 : opening) * (1 - shrink) * fade
             ZStack(alignment: .topLeading) {
                 // 描的時候是一張不透明的紙，標題不會和底下的 icon 名稱疊在一起
                 Color.paper.opacity(sheet)
@@ -351,6 +354,11 @@ struct WelcomeView: View {
             }
             .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
             .allowsHitTesting(false)
+        } else if world.isWelcomeDue {
+            // 第一次打開、開場還沒開始的那一兩幀：先用紙蓋住，不讓桌面閃一下
+            Color.paper
+                .frame(width: layout.size.width, height: layout.size.height)
+                .allowsHitTesting(false)
         }
     }
 
