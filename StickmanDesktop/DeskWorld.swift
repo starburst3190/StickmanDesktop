@@ -923,7 +923,27 @@ final class DeskWorld {
 
     /// 玩家點了 icon：火柴人過去按它，按到時面板打開
     private func requestPress(_ slot: Int) {
-        guard panel == nil, pendingPress == nil else { return }
+        guard panel == nil, pendingPress != slot else { return }
+        if pendingPress != nil {
+            // 已經要去按另一個 icon：改去按後點的這一個
+            if case .pressIcon(let old, _, let from) = activity, let layout {
+                // 已經朝原本那個跳起來了：不碰它，從現在的位置落回去（原本從線上跳的回線上，
+                // 從地面跳的回地面），落地後再去按後點的
+                if trip?.press != nil {
+                    let kind = pressTouch(from: from, icon: layout.iconFrame(slot: old), groundY: layout.groundY).kind
+                    activity = .backToLine(start: now, from: CGPoint(x: stickman.x, y: stickman.elevation), kind: kind)
+                } else {
+                    let range = layout.walkRange
+                    activity = .leaveIcon(start: now, height: stickman.elevation, fromX: stickman.x,
+                                          toX: min(max(stickman.x, range.lowerBound), range.upperBound))
+                }
+            } else {
+                // 正在走的路線不再是為了原本那個 icon：下面依現在的位置重新決定；
+                // 正在半空中的話，落地後再依那裡的位置決定
+                trip?.press = nil
+                trip?.forPress = false
+            }
+        }
         pendingPress = slot
         pressDeadline = now.addingTimeInterval(pressPatience)
         wanderTarget = nil
