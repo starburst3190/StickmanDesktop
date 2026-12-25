@@ -31,7 +31,7 @@ final class SoundPlayer {
     /// 同一個音效至少隔多久才再播一次，連續發生時不會疊成噪音
     private static func minimumInterval(_ sound: Sound) -> TimeInterval {
         switch sound {
-        case .gunshot, .iconHit: return 0.06
+        case .gunshot, .iconHit, .block: return 0.06
         default: return 0.03
         }
     }

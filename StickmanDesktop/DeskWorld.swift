@@ -664,7 +664,8 @@ final class DeskWorld {
         if mode == .challenge {
             if let item = game.makeItem(points: points, kind: StrokeClassifier.classify(points)) {
                 items.append(item)
-                emit(.stroke)
+                // 框住火柴人的方框由 game 發出 trap，不再加上畫完的聲音
+                if item.id != game.trapBoxID { emit(.stroke) }
             } else {
                 fadingStrokes.append(FadingStroke(points: points, start: now))
             }
@@ -1464,6 +1465,7 @@ final class DeskWorld {
             if !saidInkOut { showBanner("墨水用完了，等電池充回來") }
             saidInkOut = true
         }
+        emit(.inkEmpty)
         logger.info("ink out pause=\(duringPause)")
     }
 
@@ -1480,6 +1482,7 @@ final class DeskWorld {
         // 暫停前的位置紀錄隔了一段時間，不能拿來算速度
         heldTrail = []
         sampleTrail = [:]
+        emit(.pauseStart)
     }
 
     private func addPauseStroke(_ points: [CGPoint]) {
@@ -1519,6 +1522,7 @@ final class DeskWorld {
                 fadingStrokes.append(FadingStroke(points: points, start: now))
             }
         }
+        emit(used.isEmpty ? .pauseEnd : .assemble)
         logger.info("pause done strokes=\(self.pauseStrokes.count) special=\(!used.isEmpty)")
         pauseStrokes = []
         pauseKinds = []
@@ -1747,6 +1751,7 @@ final class DeskWorld {
             guard onGround || touching else { continue }
 
             blasts.append(Blast(center: item.position, start: now))
+            emit(.explosion)
             if item.ammo > 1 {
                 // 還有次數：留在爆炸的位置，彈起來落地，可以再撿
                 items[index].ammo -= 1
@@ -1762,7 +1767,7 @@ final class DeskWorld {
             var knocked = false
             if distance <= DeskItem.blastRadius {
                 knocked = strike(direction: stickman.x >= item.position.x ? 1 : -1, layout: layout,
-                                 stun: DeskItem.blastStun, force: true, realTime: true)
+                                 stun: DeskItem.blastStun, force: true, realTime: true, makesHitSound: false)
                 if knocked { hitCount += 1 }
             }
             logger.info("bomb exploded distance=\(Int(distance)) knocked=\(knocked)")
@@ -1851,6 +1856,7 @@ final class DeskWorld {
             if items[hit.index].hitPoints <= 0 {
                 if items[hit.index].isHeldByFinger { touch = .spent }
                 noteWeaponGone()
+                emit(.weaponBreak)
                 fade(items[hit.index])
                 items.remove(at: hit.index)
             }
@@ -1859,10 +1865,11 @@ final class DeskWorld {
 
     /// 火柴人被打中的反應。回傳 false 表示這一下沒有效果（它正在倒地或剛被打過）。
     /// stun 和 force 只在對抗模式有作用，意思和 ChallengeGame.knock 一樣。
+    /// makesHitSound 為 false 時不出打中的聲音（炸彈已經有爆炸聲）。
     private func strike(direction: CGFloat, layout: DeskLayout, stun: CGFloat = 1.0, force: Bool = false,
-                        realTime: Bool = false) -> Bool {
+                        realTime: Bool = false, makesHitSound: Bool = true) -> Bool {
         let landed = knockStickman(direction: direction, layout: layout, stun: stun, force: force, realTime: realTime)
-        if landed { emit(.stickmanHit) }
+        if landed, makesHitSound { emit(.stickmanHit) }
         return landed
     }
 

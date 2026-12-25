@@ -18,6 +18,24 @@ enum Sound: String, CaseIterable {
     case stickmanHit
     /// 火柴人或玩家開槍
     case gunshot
+    /// 擋板擋下一次攻擊：跳起來撞到、在地上踢斷、擋掉一發子彈
+    case block
+    /// 免疫時間內打在護盾上
+    case shieldBounce
+    /// 玩家的武器、火柴人撿來的劍用壞了
+    case weaponBreak
+    /// 炸彈爆炸
+    case explosion
+    /// 時間暫停開始、結束
+    case pauseStart, pauseEnd
+    /// 暫停結束時配成進階武器
+    case assemble
+    /// 墨水用完，畫到一半的一筆被截斷
+    case inkEmpty
+    /// 方框困住火柴人
+    case trap
+    /// 火柴人撿起地上的武器
+    case weaponPickUp
     /// 對抗結束：沒有破紀錄、破紀錄
     case gameOver, newRecord
 

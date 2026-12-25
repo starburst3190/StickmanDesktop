@@ -4,9 +4,13 @@ Kenney (www.kenney.nl) 的素材，CC0 1.0（公眾領域，不需標示來源�
 檔案取自 GitHub 上的轉載，不是 kenney.nl 本站：
   github.com/Calinou/kenney-interface-sounds（Interface Sounds 1.0，內附 Kenney 的授權檔）
     panelOpen (drop_002), panelClose (drop_003)
+    shieldBounce (bong_001), pauseStart (minimize_006), pauseEnd (maximize_006),
+    assemble (confirmation_001), inkEmpty (error_005), weaponPickUp (select_002)
   github.com/Boyquotes/kenney-impact-sounds-for-godot（Impact Sounds，該 repo 的 LICENSE 是 CC0 1.0）
     iconHit, iconBreak, stickmanHit
+    block (impact_metal_medium_001), weaponBreak (impact_plank_medium_000),
+    trap (impact_metal_heavy_000)
 以上都轉成單聲道 WAV、去掉前後靜音並調整音量。
 
 自行合成（程式產生的波形）
-  stroke, erase, select, trace1–trace6, awake, gunshot, gameOver, newRecord
+  stroke, erase, select, trace1–trace6, awake, gunshot, gameOver, newRecord, explosion

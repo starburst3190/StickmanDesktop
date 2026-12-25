@@ -245,6 +245,8 @@ final class ChallengeGame {
     private let trapDuration: CGFloat = 2
     /// 被玩家打中後，幾秒內不會再被打斷。固定不變，畫面上用護盾表示。
     static let knockImmunity: CGFloat = 2.5
+    /// 護盾的音效至少隔幾秒
+    private let shieldSoundInterval: CGFloat = 0.25
     /// 空手踢一下相當於幾發子彈
     private let kickDamage = 2
     /// 玩家的武器在地上放多久之後，拿著原本武器的火柴人才會考慮去換
@@ -316,6 +318,8 @@ final class ChallengeGame {
     private var condition: Condition = .moving
     private var clock: CGFloat = 0
     private var knockCooldown: CGFloat = 0
+    /// 上一次護盾出聲的時間（clock）。武器停在身上時每格都會打到護盾，隔一段時間才再出聲。
+    private var lastShieldSound: CGFloat = -.infinity
     /// 被打下來落地之後要暈幾秒
     private var stunOnLanding: CGFloat = 0.8
     /// 這次暈眩用真實秒數倒數（進階武器打的），不隨等級加速變短
@@ -429,6 +433,7 @@ final class ChallengeGame {
         landingRealTime = false
         level = 0
         shieldFlash = 0
+        lastShieldSound = -.infinity
         stunOnLanding = 0.8
         pauseCharges = 1
         chargesEarned = 0
@@ -551,6 +556,7 @@ final class ChallengeGame {
                 condition = .trapped(remaining: trapDuration, box: item.id)
                 interrupt()
                 rage = min(1, rage + rageFromBlock)
+                sounds.append(.trap)
                 logger.info("trapped")
             }
         }
@@ -590,6 +596,10 @@ final class ChallengeGame {
         guard force || knockCooldown <= 0 else {
             // 打在護盾上
             shieldFlash = 1
+            if clock - lastShieldSound >= shieldSoundInterval {
+                lastShieldSound = clock
+                sounds.append(.shieldBounce)
+            }
             if lesson == nil, tips.claim(.shield) { notices.append(.tip(TipStore.Tip.shield.text)) }
             return false
         }
@@ -622,6 +632,8 @@ final class ChallengeGame {
             landingRealTime = realTime
         }
         knockCooldown = Self.knockImmunity
+        // 打中的那一下武器還在身上，接下來幾格會打到剛出現的護盾。那不算打在護盾上，不出聲。
+        lastShieldSound = clock
         pendingDrop = direction
         logger.info("knocked")
         if lesson == .strike {
@@ -763,6 +775,7 @@ final class ChallengeGame {
             var hit = didHit
             if next >= 0.45, !didHit {
                 breakBarrier(id, items: &items)
+                sounds.append(.block)
                 hit = true
             }
             condition = next >= 1 ? .moving : .hitting(item: id, progress: next, didHit: hit)
@@ -859,11 +872,13 @@ final class ChallengeGame {
                         // 撿回自己掉的武器：恢復成原本的武器，不會用壞
                         items.remove(at: index)
                         armament = .own
+                        sounds.append(.weaponPickUp)
                         logger.info("picked up own weapon")
                     } else {
                         items[index].holder = .stickman
                         if case .gun = items[index].shape { itemKind = .gun } else { itemKind = .sword }
                         armament = .item(id)
+                        sounds.append(.weaponPickUp)
                         logger.info("picked up \(self.itemKind.rawValue, privacy: .public)")
                     }
                 } else {
@@ -888,6 +903,7 @@ final class ChallengeGame {
                     logger.info("blocked during \(arc.name, privacy: .public)")
                     if lesson == .block { setLesson(.ink) }
                     breakBarrier(id, items: &items)
+                    sounds.append(.block)
                     rage = min(1, rage + rageFromBlock)
                     feet = previous
                     interrupt()
@@ -1168,6 +1184,8 @@ final class ChallengeGame {
             guard items[index].maxHitPoints > 0 else { return }
             items[index].hitPoints -= (items[index].maxHitPoints + 1) / 2
             guard items[index].hitPoints <= 0 else { return }
+            // 只有劍算用壞。槍是沒子彈了，不出聲。
+            sounds.append(.weaponBreak)
         }
         brokenStrokes.append(contentsOf: items[index].worldStrokes.map(\.points))
         items.remove(at: index)
@@ -1391,6 +1409,7 @@ final class ChallengeGame {
                 // 被擋板擋下。擋板撐到這一輪掃射結束。
                 if spentBarriers[id] == nil { spentBarriers[id] = bullet.attack }
                 if let index = items.firstIndex(where: { $0.id == id }) { items[index].flash = 1 }
+                sounds.append(.block)
                 continue
             }
             if let index = icons.firstIndex(where: {
