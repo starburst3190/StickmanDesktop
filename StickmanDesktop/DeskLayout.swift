@@ -151,12 +151,13 @@ struct DeskLayout {
     /// 筆記面板的高度。文字比較多，比其他面板高。
     static let storyPanelHeight: CGFloat = 470
 
-    /// 各個 icon 展開的面板。筆記和影片比較高，但下緣至少離 dock 20 點。
+    /// 各個 icon 展開的面板。筆記和影片比較高，設定比較矮，下緣至少離 dock 20 點。
     func panelFrame(for feature: DeskWorld.IconFeature) -> CGRect {
         var frame = panelFrame
         let height: CGFloat? = switch feature {
         case .story: Self.storyPanelHeight
         case .video: Self.videoPanelHeight
+        case .settings: Self.settingsPanelHeight
         case .stats, .away: nil
         }
         if let height {
@@ -180,6 +181,31 @@ struct DeskLayout {
         let panel = panelFrame(for: .video)
         let height: CGFloat = 44
         return CGRect(x: panel.minX + 20, y: panel.maxY - 14 - 14 - 12 - height, width: panel.width - 40, height: height)
+    }
+
+    /// 設定面板的高度
+    static let settingsPanelHeight: CGFloat = 266
+
+    /// 設定面板的「音效」那一列，整列都可以點
+    var settingsSoundFrame: CGRect {
+        let panel = panelFrame(for: .settings)
+        return CGRect(x: panel.minX + 20, y: panel.minY + 74, width: panel.width - 40, height: 52)
+    }
+
+    /// 設定面板的「音量」那一列，在「音效」下面。按在這一列的任何地方都是調音量。
+    var settingsVolumeFrame: CGRect {
+        let sound = settingsSoundFrame
+        return CGRect(x: sound.minX, y: sound.maxY + 10, width: sound.width, height: 52)
+    }
+
+    /// 音量滑桿的圓鈕半徑
+    static let volumeKnobRadius: CGFloat = 12
+
+    /// 音量滑桿圓鈕的中心能到的範圍：最左是最小聲，最右是最大聲。左邊留給「音量」兩個字。
+    var settingsVolumeTrack: CGRect {
+        let row = settingsVolumeFrame
+        let left: CGFloat = 78, right: CGFloat = 14 + Self.volumeKnobRadius
+        return CGRect(x: row.minX + left, y: row.midY - 3, width: row.width - left - right, height: 6)
     }
 
     /// 時鐘面板上「假裝離開了多久」那一排按鈕的第 index 個（順序和 PretendAway.allCases 一樣），在面板下半部

@@ -3,6 +3,7 @@ import SwiftUI
 /// 整個桌面：桌布、icon、dock、狀態列，以及會動的火柴人和物件
 struct DesktopView: View {
     @State private var world = DeskWorld()
+    @State private var soundPlayer = SoundPlayer()
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
 
@@ -44,6 +45,9 @@ struct DesktopView: View {
             }
             .frame(width: layout.size.width, height: layout.size.height)
             .ignoresSafeArea()
+        }
+        .onAppear {
+            world.onSound = { [soundPlayer] sound, gain in soundPlayer.play(sound, gain: gain) }
         }
         // 長按畫好的東西、選取成立時震動一下
         .sensoryFeedback(.impact(weight: .medium), trigger: world.selectionCount)

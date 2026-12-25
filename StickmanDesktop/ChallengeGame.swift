@@ -186,6 +186,8 @@ final class ChallengeGame {
     private(set) var lesson: Lesson?
     /// 要顯示的通知和漣漪。DeskWorld 每格取走。
     var notices: [Notice] = []
+    /// 這一格發生的音效。DeskWorld 每格取走。
+    var sounds: [Sound] = []
 
     // 進攻的預告。畫面只在有說明的那一次進攻（isTutorialAttack）畫出來。
     /// 拿劍時要砍的 icon
@@ -484,6 +486,7 @@ final class ChallengeGame {
         phase = .idle
         lesson = nil
         notices = []
+        sounds = []
         intensity = 0
         icons = Self.freshIcons()
         bullets = []
@@ -503,6 +506,7 @@ final class ChallengeGame {
             bestScore = lastScore
             UserDefaults.standard.set(bestScore, forKey: "bestScore")
         }
+        sounds.append(isNewRecord ? .newRecord : .gameOver)
         bullets = []
         interrupt()
         condition = .moving
@@ -1361,6 +1365,7 @@ final class ChallengeGame {
         guard hasTarget else { return }
         bullets.append(Bullet(position: muzzle, velocity: CGVector(dx: 0, dy: -bulletSpeed), attack: attackCount))
         muzzleFlash = 0.06
+        sounds.append(.gunshot)
     }
 
     /// 這次進攻預定要砍的 icon
@@ -1399,6 +1404,8 @@ final class ChallengeGame {
                     y: CGFloat.random(in: 0.2...0.85)))
                 if icons[index].hits >= iconToughness {
                     burst(slot: icons[index].slot, by: "gun", layout: layout)
+                } else {
+                    sounds.append(.iconHit)
                 }
                 continue
             }
@@ -1444,6 +1451,8 @@ final class ChallengeGame {
         }
         if icons[index].hits >= iconToughness {
             burst(slot: slot, by: "kick", layout: layout)
+        } else {
+            sounds.append(.iconHit)
         }
     }
 
@@ -1451,6 +1460,7 @@ final class ChallengeGame {
     private func burst(slot: Int, by cause: String, layout: DeskLayout) {
         guard let index = icons.firstIndex(where: { $0.slot == slot && $0.isAlive }) else { return }
         icons[index].isAlive = false
+        sounds.append(.iconBreak)
         if targetSlot == slot { targetSlot = nil }
 
         let frame = layout.iconFrame(slot: slot)

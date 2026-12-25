@@ -45,15 +45,49 @@ final class DeskWorld {
     /// - Parameters:
     ///   - tips: 哪些說明已經出現過的紀錄。測試時換成只留在記憶體的版本。
     ///   - sandbox: 沙盒的存檔。
-    init(tips: TipStore = TipStore(), sandbox: SandboxStore = SandboxStore(), stats: StatsStore = StatsStore()) {
+    ///   - soundSettings: 音效的開關。
+    init(tips: TipStore = TipStore(), sandbox: SandboxStore = SandboxStore(), stats: StatsStore = StatsStore(),
+         soundSettings: SoundSettings = SoundSettings()) {
         game = ChallengeGame(tips: tips)
         sandboxStore = sandbox
         self.stats = stats
+        self.soundSettings = soundSettings
+        isSoundOn = soundSettings.isOn
+        soundVolume = soundSettings.volume
     }
 
     private let sandboxStore: SandboxStore
     /// 場數、筆畫數這些紀錄，顯示在「收藏」展開的面板裡
     let stats: StatsStore
+
+    // MARK: 音效
+
+    private let soundSettings: SoundSettings
+    /// 音效開著。內容和 soundSettings 一樣，放在這裡設定面板的開關才會跟著更新。
+    private(set) var isSoundOn = true
+    /// 音量滑桿的位置，0 到 1。內容和 soundSettings 一樣，放在這裡滑桿才會跟著更新。
+    private(set) var soundVolume: Double = 1
+    /// 有音效要播時呼叫，第二個值是音量的倍率（0 到 1）。播放由 iOS 的畫面負責，這裡只說發生了什麼。
+    @ObservationIgnored var onSound: ((Sound, Double) -> Void)?
+
+    private func emit(_ sound: Sound) {
+        guard soundSettings.isOn else { return }
+        onSound?(sound, soundSettings.gain)
+    }
+
+    /// 手指在音量滑桿上：圓鈕跟到手指的橫向位置，超出兩端就停在兩端
+    private func dragVolume(to point: CGPoint, layout: DeskLayout) {
+        let track = layout.settingsVolumeTrack
+        soundSettings.setVolume(Double((point.x - track.minX) / track.width))
+        soundVolume = soundSettings.volume
+    }
+
+    /// 切換音效。打開時播一聲讓玩家確認。
+    private func toggleSound() {
+        soundSettings.toggle()
+        isSoundOn = soundSettings.isOn
+        emit(.select)
+    }
 
     /// 點 icon 之後展開的面板
     struct IconPanel {
@@ -79,12 +113,15 @@ final class DeskWorld {
         case story
         /// 「影片」：啟發這個 App 的動畫，按鈕連到 YouTube
         case video
+        /// 「設定」：音效的開關
+        case settings
     }
 
     /// 在沙盒裡點了會讓火柴人去按的 icon（格線上的位置）和按到之後打開的面板。其他 icon 點了只會晃一下。
     static let iconFeatures: [Int: IconFeature] = [
         0: .story,
         5: .away,
+        8: .settings,
         9: .video,
         AppIcon.grid.count - 1: .stats,
     ]
@@ -263,6 +300,8 @@ final class DeskWorld {
         case spent
         /// 開場中：這次按壓交給開場處理
         case welcome
+        /// 按在設定面板的音量滑桿上，到放開為止都是調音量
+        case volume
     }
 
     /// 玩家抓著的東西要移動多快（點/秒）才算打中火柴人
@@ -427,6 +466,12 @@ final class DeskWorld {
             if case .sleep = activity { activity = .wake(start: now) }
             if let panel {
                 // 面板開著時，碰到面板上的按鈕是按下去，碰其他地方是關閉。都不畫也不抓。
+                if panel.closing == nil, panel.feature == .settings, let layout, layout.settingsVolumeFrame.contains(point) {
+                    // 音量滑桿：按下就跳到那個位置，接著可以拖。面板留著。
+                    touch = .volume
+                    dragVolume(to: point, layout: layout)
+                    return
+                }
                 if panel.closing == nil, panel.feature == .away, let layout,
                    let choice = PretendAway.allCases.indices.first(where: { layout.awayChoiceFrame($0).contains(point) }) {
                     choosePretend(PretendAway.allCases[choice], layout: layout)
@@ -436,6 +481,9 @@ final class DeskWorld {
                 } else if panel.closing == nil, panel.feature == .video, let layout, layout.videoWatchFrame.contains(point) {
                     closePanel()
                     linkToOpen = VideoLink.url
+                } else if panel.closing == nil, panel.feature == .settings, let layout, layout.settingsSoundFrame.contains(point) {
+                    // 切換之後面板留著，看得到開關變了
+                    toggleSound()
                 } else {
                     closePanel()
                 }
@@ -466,6 +514,13 @@ final class DeskWorld {
         }
         if case .welcome = touch {
             welcome?.touchMoved(to: point)
+            return
+        }
+        if case .volume = touch {
+            // 拖出這一列或面板外也繼續調。面板已經不在時這次按壓沒有作用。
+            if let layout, let panel, panel.closing == nil, panel.feature == .settings {
+                dragVolume(to: point, layout: layout)
+            }
             return
         }
         guard case .drawing = touch else { return }
@@ -512,9 +567,22 @@ final class DeskWorld {
             liveStrokeLength = 0
             return
         }
+        if case .volume = touch {
+            touch = .none
+            // 放手時才存，並且用新的音量播一聲讓玩家聽
+            soundSettings.saveVolume()
+            emit(.select)
+            return
+        }
         if case .welcome = touch {
             touch = .none
+            let before = welcome?.traced.count ?? 0
             welcome?.touchUp(now: now)
+            // 多了一段：這一筆算數。描完最後一段時眼睛張開。
+            if let flow = welcome, flow.traced.count > before {
+                emit(Sound.traces[before])
+                if flow.currentPart == nil { emit(.awake) }
+            }
             return
         }
         touch = .none
@@ -596,6 +664,7 @@ final class DeskWorld {
         if mode == .challenge {
             if let item = game.makeItem(points: points, kind: StrokeClassifier.classify(points)) {
                 items.append(item)
+                emit(.stroke)
             } else {
                 fadingStrokes.append(FadingStroke(points: points, start: now))
             }
@@ -631,6 +700,7 @@ final class DeskWorld {
             return
         }
         items.append(item)
+        emit(.stroke)
         // 新的線可能讓原本上不去的線變得上得去
         if case .ink = item.shape { rebuildLineMap(markNew: true) }
         watchFingerUntil = now.addingTimeInterval(0.4)
@@ -687,6 +757,7 @@ final class DeskWorld {
         clearArmedUntil = .distantPast
         selection = Selection(id: candidate.id, point: candidate.point, start: now)
         selectionCount += 1
+        emit(.select)
         if let times = touchDownTimes {
             let shown = ProcessInfo.processInfo.systemUptime
             logger.info("long press: event→received \(times.received - times.event, format: .fixed(precision: 3))s, received→selected \(shown - times.received, format: .fixed(precision: 3))s, total \(shown - times.event, format: .fixed(precision: 3))s")
@@ -716,6 +787,7 @@ final class DeskWorld {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
         let item = items.remove(at: index)
         fade(item)
+        emit(.erase)
         if case .ink = item.shape {
             let oldMap = lineMap
             rebuildLineMap(markNew: false)
@@ -1146,10 +1218,13 @@ final class DeskWorld {
         pressDeadline = .distantFuture
         guard panel == nil else { return }
         panel = IconPanel(slot: slot, opened: now)
+        emit(.panelOpen)
     }
 
     private func closePanel() {
-        if panel?.closing == nil { panel?.closing = now }
+        guard let panel, panel.closing == nil else { return }
+        self.panel?.closing = now
+        emit(.panelClose)
     }
 
     // MARK: 離開多久
@@ -1411,6 +1486,8 @@ final class DeskWorld {
         pauseStrokes.append(points)
         pauseKinds.append(StrokeClassifier.classify(points))
         pausePreview = ComplexRecogniser.recognise(pauseStrokes, kinds: pauseKinds)?.kind
+        // 畫的時候就出聲，暫停結束變成東西時不再出聲
+        emit(.stroke)
     }
 
     /// 暫停結束：把畫好的筆畫變成物件
@@ -1612,6 +1689,7 @@ final class DeskWorld {
                           suppresses: items[index].special == .machineGun))
         items[index].cooldown = items[index].fireInterval
         items[index].ammo -= 1
+        emit(.gunshot)
         logger.info("fire left=\(self.items[index].ammo)")
         if items[index].ammo <= 0 {
             noteWeaponGone()
@@ -1783,6 +1861,13 @@ final class DeskWorld {
     /// stun 和 force 只在對抗模式有作用，意思和 ChallengeGame.knock 一樣。
     private func strike(direction: CGFloat, layout: DeskLayout, stun: CGFloat = 1.0, force: Bool = false,
                         realTime: Bool = false) -> Bool {
+        let landed = knockStickman(direction: direction, layout: layout, stun: stun, force: force, realTime: realTime)
+        if landed { emit(.stickmanHit) }
+        return landed
+    }
+
+    private func knockStickman(direction: CGFloat, layout: DeskLayout, stun: CGFloat, force: Bool,
+                               realTime: Bool) -> Bool {
         switch mode {
         case .challenge:
             return game.knock(direction: direction, groundY: layout.groundY, stun: stun, force: force, realTime: realTime)
@@ -1980,6 +2065,8 @@ final class DeskWorld {
                 }
             }
             game.notices = []
+            for sound in game.sounds { emit(sound) }
+            game.sounds = []
             // 一場打到結束時記一次場數和秒數。教學關不算。
             if game.phase != .over {
                 gameCounted = false
