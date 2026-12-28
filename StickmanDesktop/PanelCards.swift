@@ -247,6 +247,126 @@ struct VideoCardView: View {
     }
 }
 
+/// 「設定」面板：音效的開關和音量。
+/// 兩列畫在 DeskLayout.settingsSoundFrame、settingsVolumeFrame 的位置，觸控由 DeskWorld 依同樣的位置判斷。
+struct SettingsCardView: View {
+    let title: String
+    let layout: DeskLayout
+    let isSoundOn: Bool
+    /// 音量滑桿的位置，0 到 1
+    let volume: Double
+    var reveal: CGFloat = 1
+    var hide: CGFloat = 0
+
+    var body: some View {
+        let panel = layout.panelFrame(for: .settings)
+        let row = layout.settingsSoundFrame
+        let volumeRow = layout.settingsVolumeFrame
+        ZStack(alignment: .topLeading) {
+            VStack(alignment: .leading, spacing: 0) {
+                PanelHeader(title: title, subtitle: "這個 App 的聲音", amount: shown(0))
+                Spacer(minLength: 0)
+                PanelFooter(text: "點其他地方關閉", amount: shown(4))
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 18)
+            .padding(.bottom, 14)
+
+            HStack {
+                Text("音效")
+                    .font(.system(size: 15, weight: .semibold))
+                Spacer(minLength: 8)
+                SwitchShape(isOn: isSoundOn)
+            }
+            .padding(.horizontal, 14)
+            .frame(width: row.width, height: row.height)
+            .background(Color.white.opacity(0.7), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.ink.opacity(0.12), lineWidth: 1)
+            }
+            .modifier(PanelAppear(amount: shown(1)))
+            .position(x: row.midX - panel.minX, y: row.midY - panel.minY)
+
+            HStack {
+                Text("音量")
+                    .font(.system(size: 15, weight: .semibold))
+                    // 音效關著時也能調，只是顏色變淡、放手時不出聲
+                    .opacity(isSoundOn ? 1 : 0.4)
+                Spacer(minLength: 8)
+                SliderShape(value: volume, travel: layout.settingsVolumeTrack.width, isDimmed: !isSoundOn)
+            }
+            .padding(.horizontal, 14)
+            .frame(width: volumeRow.width, height: volumeRow.height)
+            .background(Color.white.opacity(0.7), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.ink.opacity(0.12), lineWidth: 1)
+            }
+            .modifier(PanelAppear(amount: shown(2)))
+            .position(x: volumeRow.midX - panel.minX, y: volumeRow.midY - panel.minY)
+
+            Text("手機切到靜音時不會出聲")
+                .font(.system(size: 12, weight: .medium))
+                .opacity(0.55)
+                .modifier(PanelAppear(amount: shown(3)))
+                .position(x: panel.width / 2, y: volumeRow.maxY - panel.minY + 18)
+        }
+        .frame(width: panel.width, height: panel.height, alignment: .topLeading)
+        .foregroundStyle(Color.ink)
+    }
+
+    private func shown(_ index: Int) -> CGFloat {
+        PanelAppear.shown(index, reveal: reveal, hide: hide)
+    }
+}
+
+/// 滑桿的樣子：圓鈕左邊的軌道是墨水色，右邊是灰色。只負責畫，不處理觸控。
+struct SliderShape: View {
+    /// 圓鈕的位置，0（最左）到 1（最右）
+    let value: Double
+    /// 圓鈕中心從最左到最右的距離，和 DeskLayout.settingsVolumeTrack 的寬度一樣
+    let travel: CGFloat
+    /// 顏色變淡。圓鈕本身不透明，軌道才不會從圓鈕後面透出來。
+    var isDimmed = false
+
+    var body: some View {
+        let fade: Double = isDimmed ? 0.4 : 1
+        let radius = DeskLayout.volumeKnobRadius
+        let x = travel * CGFloat(min(max(value, 0), 1))
+        ZStack(alignment: .leading) {
+            Capsule()
+                .fill(Color.gray.opacity(0.4 * fade))
+                .frame(height: 6)
+            Capsule()
+                .fill(Color.ink.opacity(0.85 * fade))
+                .frame(width: radius + x, height: 6)
+            Circle()
+                .fill(Color.white)
+                .overlay { Circle().stroke(Color.ink.opacity(0.55 * fade), lineWidth: 1.5) }
+                .frame(width: radius * 2, height: radius * 2)
+                .offset(x: x)
+        }
+        .frame(width: travel + radius * 2, height: radius * 2)
+    }
+}
+
+/// 開關的樣子：開是墨水色、圓鈕在右邊，關是灰色、圓鈕在左邊。只負責畫，不處理點擊。
+struct SwitchShape: View {
+    let isOn: Bool
+
+    var body: some View {
+        Capsule()
+            .fill(isOn ? Color.ink.opacity(0.85) : Color.gray.opacity(0.4))
+            .frame(width: 50, height: 30)
+            .overlay(alignment: isOn ? .trailing : .leading) {
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 24, height: 24)
+                    .padding(3)
+            }
+            .animation(.easeOut(duration: 0.15), value: isOn)
+    }
+}
+
 /// 面板裡的一列：左邊名稱，右邊數值，下面可以有一行小字，列和列之間有分隔線
 struct PanelRow: View {
     let label: String
