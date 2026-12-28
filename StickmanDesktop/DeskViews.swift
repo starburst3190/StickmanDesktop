@@ -95,11 +95,14 @@ struct IconGridView: View {
     var hiddenSlot: Int? = nil
     /// 名稱前面加一個小圓點的格子：點了會有東西的 icon（只在遊樂場）
     var dotSlots: Set<Int> = []
+    /// 每一格顯示多少（0...1）。少給的當成 1。開場描完之後 icon 依序出現時用。
+    var reveals: [CGFloat] = []
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             ForEach(game.icons) { state in
                 let frame = layout.iconFrame(slot: state.slot)
+                let reveal = reveals.indices.contains(state.slot) ? reveals[state.slot] : 1
                 if state.isAlive {
                     IconView(icon: state.icon, size: frame.width)
                         .overlay {
@@ -130,7 +133,8 @@ struct IconGridView: View {
                                     .offset(x: 8, y: -8)
                             }
                         }
-                        .opacity(state.slot == hiddenSlot ? 0 : 1)
+                        .scaleEffect(0.8 + 0.2 * reveal)
+                        .opacity(state.slot == hiddenSlot ? 0 : Double(reveal))
                         .position(x: frame.midX + state.shake, y: frame.midY)
                     Text(state.icon.name)
                         .font(.system(size: 11.5, weight: .medium))
@@ -144,6 +148,7 @@ struct IconGridView: View {
                                     .offset(x: -10)
                             }
                         }
+                        .opacity(Double(reveal))
                         .position(x: frame.midX, y: frame.maxY + 11)
                 }
             }
@@ -194,6 +199,7 @@ struct ClearButtonView: View {
                 .frame(width: frame.width, height: frame.height)
                 .background(armed ? Color.warning : Color.white.opacity(0.6), in: Capsule())
                 .overlay { Capsule().stroke(Color.ink.opacity(0.1), lineWidth: 1) }
+                .opacity(Double(world.reveal.buttons))
                 .position(x: frame.midX, y: frame.midY)
         }
     }
@@ -232,6 +238,8 @@ struct PageDotsView: View {
     let mode: DeskWorld.Mode
     /// 對抗進行中收合：只剩兩個點
     var isCollapsed = false
+    /// 顯示多少（0...1），開場描完之後最後才出現
+    var reveal: CGFloat = 1
 
     var body: some View {
         let frame = isCollapsed ? layout.pageDotsCollapsedFrame : layout.pageDotsFrame
@@ -249,6 +257,7 @@ struct PageDotsView: View {
         .frame(width: frame.width, height: frame.height)
         .background(Color.white.opacity(isCollapsed ? 0.45 : 0.6), in: Capsule())
         .overlay { Capsule().stroke(Color.ink.opacity(0.1), lineWidth: 1) }
+        .opacity(Double(reveal))
         .position(x: frame.midX, y: frame.midY)
         .animation(.spring(duration: 0.35, bounce: 0.2), value: isCollapsed)
     }
@@ -484,6 +493,9 @@ struct DockView: View {
     let icons: [AppIcon]
     /// 每個 icon 左右晃動的位移（點）。少給的當成 0。
     var shakes: [CGFloat] = []
+    /// dock 的底和每個 icon 顯示多少（0...1）。icon 少給的當成 1。
+    var reveal: CGFloat = 1
+    var iconReveals: [CGFloat] = []
 
     var body: some View {
         let dock = layout.dockFrame
@@ -494,11 +506,15 @@ struct DockView: View {
                 .fill(Color.white.opacity(0.6))
                 .overlay { shape.stroke(Color.ink.opacity(0.1), lineWidth: 1) }
                 .frame(width: dock.width, height: dock.height)
+                .opacity(Double(reveal))
                 .position(x: dock.midX, y: dock.midY)
 
             ForEach(Array(icons.enumerated()), id: \.element.id) { index, icon in
                 let frame = layout.dockIconFrame(index)
+                let shown = iconReveals.indices.contains(index) ? iconReveals[index] : 1
                 IconView(icon: icon, size: frame.width)
+                    .scaleEffect(0.8 + 0.2 * shown)
+                    .opacity(Double(shown))
                     .position(x: frame.midX + (shakes.indices.contains(index) ? shakes[index] : 0), y: frame.midY)
             }
         }
@@ -526,7 +542,7 @@ struct IconPanelView: View {
             let state = world.game.icons.first { $0.slot == panel.slot }
             let shake = (state?.shake ?? 0) * (1 - settled)
 
-            let from = layout.iconFrame(slot: panel.slot), to = layout.panelFrame(for: panel.feature)
+            let from = layout.iconFrame(slot: panel.slot), to = world.panelFrame(for: panel.feature, layout: layout)
             let card = Self.blend(from, to, size).offsetBy(dx: shake, dy: 0)
             let badge = Self.blend(from, CGRect(x: to.minX + 20, y: to.minY + 18, width: 40, height: 40), size)
                 .offsetBy(dx: shake, dy: 0)
@@ -547,6 +563,7 @@ struct IconPanelView: View {
                     switch panel.feature {
                     case .stats:
                         StatsCardView(title: icon.name, stats: world.stats, bestScore: world.game.bestScore, now: world.now,
+                                      drawing: world.firstDrawing.drawing, drawingHeight: layout.statsDrawingHeight,
                                       reveal: opening, hide: closing)
                     case .away:
                         AwayCardView(title: icon.name, layout: layout, world: world, reveal: opening, hide: closing)
@@ -598,19 +615,43 @@ struct IconPanelView: View {
     }
 }
 
-/// 「收藏」面板的內容：最高紀錄和其他累計的數字。
+/// 「收藏」面板的內容：玩家描的火柴人、最高紀錄和其他累計的數字。
 /// 左上角留 40 點給從格線移過來的 icon。
 struct StatsCardView: View {
     let title: String
     let stats: StatsStore
     let bestScore: Int
     let now: Date
-    /// 展開的進度（0...1）：標題和每一列依序出現
+    /// 開場時玩家描的火柴人，還沒有是 nil
+    let drawing: FirstDrawing?
+    let drawingHeight: CGFloat
+    /// 展開的進度（0...1）：標題、圖和每一列依序出現
     var reveal: CGFloat = 1
     /// 收合的進度（0...1）：內容在前四成就全部消失
     var hide: CGFloat = 0
 
+    /// 一列紀錄
+    struct Row: Equatable {
+        var label: String
+        var value: String
+        var note: String? = nil
+    }
+
+    /// 由上到下的每一列
+    static func rows(stats: StatsStore, bestScore: Int, now: Date) -> [Row] {
+        [
+            Row(label: "認識它", value: "第 \(stats.dayNumber(now: now)) 天"),
+            // 沒有紀錄時 icon 上沒有紅色數字，那行說明也不顯示
+            Row(label: "對抗最久撐住", value: bestScore > 0 ? "\(bestScore) 秒" : "還沒有紀錄",
+                note: bestScore > 0 ? "icon 右上角的紅色數字就是這個" : nil),
+            Row(label: "對抗玩過", value: "\(stats.games) 場"),
+            Row(label: "總共撐了", value: duration(stats.secondsSurvived)),
+            Row(label: "畫過", value: "\(stats.strokes) 筆"),
+        ]
+    }
+
     var body: some View {
+        let rows = Self.rows(stats: stats, bestScore: bestScore, now: now)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
                 Color.clear.frame(width: 40, height: 40)
@@ -626,20 +667,21 @@ struct StatsCardView: View {
             }
             .padding(.bottom, 12)
 
-            // 沒有紀錄時 icon 上沒有紅色數字，那行說明也不顯示
-            row(1, "對抗最久撐住", bestScore > 0 ? "\(bestScore) 秒" : "還沒有紀錄",
-                note: bestScore > 0 ? "icon 右上角的紅色數字就是這個" : nil)
-            row(2, "對抗玩過", "\(stats.games) 場")
-            row(3, "總共撐了", Self.duration(stats.secondsSurvived))
-            row(4, "畫過", "\(stats.strokes) 筆")
-            row(5, "認識它", "第 \(stats.dayNumber(now: now)) 天", isLast: true)
+            FirstDrawingView(drawing: drawing, height: drawingHeight)
+                .modifier(PanelAppear(amount: shown(1)))
+                .padding(.bottom, DeskLayout.statsDrawingGap)
+
+            ForEach(Array(rows.enumerated()), id: \.offset) { index, item in
+                row(index + 2, item.label, item.value, note: item.note, isLast: index == rows.count - 1)
+            }
 
             Spacer(minLength: 0)
             Text("點一下關閉")
                 .font(.system(size: 11, weight: .medium))
                 .opacity(0.45)
                 .frame(maxWidth: .infinity)
-                .modifier(PanelAppear(amount: shown(6)))
+                // 和最後一列一起出現：再晚的話展開結束時還沒完全顯示
+                .modifier(PanelAppear(amount: shown(rows.count + 1)))
         }
         .foregroundStyle(Color.ink)
         .padding(.horizontal, 20)

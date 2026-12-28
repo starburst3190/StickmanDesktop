@@ -103,13 +103,35 @@ struct WelcomeFigure {
     }
 }
 
+/// 桌面上的東西現在顯示多少（0...1）。描完火柴人之後桌面一開始是空的，東西再依序出現。
+struct DeskReveal: Equatable {
+    /// dock 的底
+    var dock: CGFloat = 1
+    /// 格線上的 icon（連名稱、藍點和紅色數字），順序和 AppIcon.grid 一樣
+    var grid = [CGFloat](repeating: 1, count: AppIcon.grid.count)
+    /// dock 上的 icon，順序和 AppIcon.dock 一樣
+    var dockIcons = [CGFloat](repeating: 1, count: AppIcon.dock.count)
+    /// 模式切換和「清空」按鈕
+    var buttons: CGFloat = 1
+
+    /// 全部都看得到：平常的樣子
+    static let shown = DeskReveal()
+    static let hidden = DeskReveal(dock: 0, grid: AppIcon.grid.map { _ in 0 }, dockIcons: AppIcon.dock.map { _ in 0 }, buttons: 0)
+
+    /// 每個東西都從現在的程度往完全顯示靠近 amount（0...1）
+    func towardShown(_ amount: CGFloat) -> DeskReveal {
+        DeskReveal(dock: lerp(dock, 1, amount), grid: grid.map { lerp($0, 1, amount) },
+                   dockIcons: dockIcons.map { lerp($0, 1, amount) }, buttons: lerp(buttons, 1, amount))
+    }
+}
+
 /// 第一次打開（或在筆記面板點「重看開場」）時的開場：
 /// 沿著虛線一段一段描出火柴人，描歪了會被拉到正確的位置；描完火柴人縮小落到地面，用對話泡泡介紹玩法。
 /// 開場進行時所有的觸控都交給這裡，不會畫到桌面上。
 struct WelcomeFlow {
     enum Phase: Equatable {
         case tracing
-        /// 描完了：停一下、張開眼睛，然後縮小落到地面
+        /// 描完了：停一下、張開眼睛，然後縮小落到地面，接著 icon 依序出現（iconsFadeIn）
         case alive(start: Date)
         /// 第 line 句對話泡泡，從 start 開始顯示
         case talking(line: Int, start: Date)
@@ -122,6 +144,8 @@ struct WelcomeFlow {
         var from: [CGPoint]
         var to: [CGPoint]
         var start: Date
+        /// 手指實際畫的點，沒有重新取樣。描完六段時存成「你畫的它」。
+        var drawn: [CGPoint] = []
     }
 
     static let openTime: TimeInterval = 0.5
@@ -129,6 +153,16 @@ struct WelcomeFlow {
     /// 描完之後停多久才開始縮小（這段時間裡眼睛張開）
     static let pauseBeforeShrink: TimeInterval = 0.8
     static let shrinkTime: TimeInterval = 0.9
+    /// 描完之後桌面先是空的，火柴人落地後 icon 才依序出現。false 的話 icon 一直都在，紙退掉就看得到。
+    static let iconsFadeIn = true
+    /// 每個 icon 淡入的時間，和相鄰兩個差多久開始
+    static let iconFadeTime: TimeInterval = 0.3
+    static let iconStagger: TimeInterval = 0.06
+    /// 從落地算起，dock 的 icon 和按鈕什麼時候開始出現：前一批的最後一個出現到一半時接著開始
+    static let dockIconsStart = iconStagger * Double(AppIcon.grid.count - 1) + iconFadeTime / 2
+    static let buttonsStart = dockIconsStart + iconStagger * Double(AppIcon.dock.count - 1) + iconFadeTime / 2
+    /// 從落地到全部出現
+    static let revealTime = buttonsStart + iconFadeTime
     /// 泡泡出現多久之後點一下才會換下一句，避免連點跳過
     static let bubbleMinimumShow: TimeInterval = 0.45
     static let closeTime: TimeInterval = 0.3
@@ -144,6 +178,8 @@ struct WelcomeFlow {
     let start: Date
     /// 第一次打開 App 時的開場：紙從第一幀就蓋住桌面，不淡入。從筆記重看時是 false，紙淡入蓋上去。
     let coversFromStart: Bool
+    /// 這次開場的 icon 要不要依序出現。平常就是 iconsFadeIn，測試時可以換。
+    let fadesIcons: Bool
     /// 放大的火柴人腳底的位置，和真的火柴人腳底的位置
     let bigFeet: CGPoint
     let smallFeet: CGPoint
@@ -158,6 +194,8 @@ struct WelcomeFlow {
         var tracing: Bool
         /// 按下時正在說的那一句，沒在說話是 nil
         var line: Int?
+        /// 按下時桌面上的東西顯示多少
+        var reveal: DeskReveal
     }
     private(set) var skipped: Skip?
     /// 正在畫的一筆
@@ -165,9 +203,11 @@ struct WelcomeFlow {
     /// 不算的筆畫，淡出中
     var rejected: [(points: [CGPoint], start: Date)] = []
 
-    init(start: Date, layout: DeskLayout, feetX: CGFloat, coversFromStart: Bool = false) {
+    init(start: Date, layout: DeskLayout, feetX: CGFloat, coversFromStart: Bool = false,
+         fadesIcons: Bool = WelcomeFlow.iconsFadeIn) {
         self.start = start
         self.coversFromStart = coversFromStart
+        self.fadesIcons = fadesIcons
         // 放大的火柴人在畫面中間；描完之後斜斜地縮到真的火柴人站的地方
         bigFeet = WelcomeFigure.bigFeet(layout: layout, x: layout.size.width / 2)
         smallFeet = CGPoint(x: feetX, y: layout.groundY)
@@ -187,6 +227,38 @@ struct WelcomeFlow {
         case .tracing: return true
         case .alive(let start): return now.timeIntervalSince(start) < Self.pauseBeforeShrink + Self.shrinkTime
         case .talking, .closing: return false
+        }
+    }
+
+    /// 描完之後多久開始說第一句話
+    var aliveTime: TimeInterval {
+        Self.pauseBeforeShrink + Self.shrinkTime + (fadesIcons ? Self.revealTime : 0)
+    }
+
+    /// 桌面上的東西現在顯示多少
+    func reveal(now: Date) -> DeskReveal {
+        guard fadesIcons else { return .shown }
+        switch phase {
+        case .tracing:
+            // 從筆記重看時紙是慢慢蓋上來的，完全蓋住之後才把桌面清空
+            return now.timeIntervalSince(start) < Self.openTime ? .shown : .hidden
+        case .alive(let start):
+            let elapsed = now.timeIntervalSince(start)
+            let shrinking = CGFloat((elapsed - Self.pauseBeforeShrink) / Self.shrinkTime)
+            let landed = elapsed - Self.pauseBeforeShrink - Self.shrinkTime
+            func amount(from start: TimeInterval) -> CGFloat {
+                smoothstep(0, 1, CGFloat((landed - start) / Self.iconFadeTime))
+            }
+            // dock 的底在火柴人落地之前就要出現，它才有地方站
+            return DeskReveal(dock: smoothstep(0.35, 0.85, shrinking),
+                              grid: AppIcon.grid.indices.map { amount(from: Self.iconStagger * Double($0)) },
+                              dockIcons: AppIcon.dock.indices.map { amount(from: Self.dockIconsStart + Self.iconStagger * Double($0)) },
+                              buttons: amount(from: Self.buttonsStart))
+        case .talking:
+            return .shown
+        case .closing:
+            // 跳過：還沒出現的一起出現，和紙淡出的時間一樣
+            return skipped?.reveal.towardShown(1 - fade(now: now)) ?? .shown
         }
     }
 
@@ -216,7 +288,10 @@ struct WelcomeFlow {
         if case .closing = phase { return false }
         var line: Int?
         if case .talking(let current, _) = phase { line = current }
-        skipped = Skip(shrink: shrink(now: now), title: titleAmount(now: now), tracing: phase == .tracing, line: line)
+        let shrunk = shrink(now: now)
+        // 紙還完全蓋著的時候，底下的東西直接放回去，紙退掉就看得到
+        skipped = Skip(shrink: shrunk, title: titleAmount(now: now), tracing: phase == .tracing, line: line,
+                       reveal: shrunk > 0 ? reveal(now: now) : .shown)
         live = []
         phase = .closing(start: now)
         return true
@@ -245,7 +320,7 @@ struct WelcomeFlow {
             rejected.append((live, now))
             return
         }
-        traced.append(Traced(from: [], to: [], start: now))
+        traced.append(Traced(from: [], to: [], start: now, drawn: live))
         let index = traced.count - 1
         if part == .head {
             // 頭：從這一筆開始的角度、照這一筆繞的方向畫一整圈
@@ -286,7 +361,7 @@ struct WelcomeFlow {
         rejected.removeAll { now.timeIntervalSince($0.start) > Self.rejectFade }
         switch phase {
         case .alive(let start):
-            if now.timeIntervalSince(start) >= Self.pauseBeforeShrink + Self.shrinkTime {
+            if now.timeIntervalSince(start) >= aliveTime {
                 phase = .talking(line: 0, start: now)
             }
         case .closing(let start):
