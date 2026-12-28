@@ -46,12 +46,14 @@ final class DeskWorld {
     ///   - tips: 哪些說明已經出現過的紀錄。測試時換成只留在記憶體的版本。
     ///   - sandbox: 沙盒的存檔。
     ///   - soundSettings: 音效的開關。
+    ///   - firstDrawing: 開場時玩家描的火柴人。
     init(tips: TipStore = TipStore(), sandbox: SandboxStore = SandboxStore(), stats: StatsStore = StatsStore(),
-         soundSettings: SoundSettings = SoundSettings()) {
+         soundSettings: SoundSettings = SoundSettings(), firstDrawing: FirstDrawingStore = FirstDrawingStore()) {
         game = ChallengeGame(tips: tips)
         sandboxStore = sandbox
         self.stats = stats
         self.soundSettings = soundSettings
+        self.firstDrawing = firstDrawing
         isSoundOn = soundSettings.isOn
         soundVolume = soundSettings.volume
     }
@@ -59,6 +61,8 @@ final class DeskWorld {
     private let sandboxStore: SandboxStore
     /// 場數、筆畫數這些紀錄，顯示在「收藏」展開的面板裡
     let stats: StatsStore
+    /// 開場時玩家描的火柴人，顯示在「收藏」展開的面板裡
+    let firstDrawing: FirstDrawingStore
 
     // MARK: 音效
 
@@ -166,6 +170,8 @@ final class DeskWorld {
     private let noticeDelay: TimeInterval = 1.0
     /// 站起來或醒來之後揮手多久
     private let greetDuration: TimeInterval = 1.5
+    /// 對抗打完回到遊樂場之後揮手（或歡呼）多久
+    static let makeUpDuration = TimeInterval(StickmanAction.cheerDuration)
     /// 睡著之後沒被碰到，過這麼久自己醒來
     private let sleepTimeout: TimeInterval = 4
     /// 在線上揮完手之後，照平常停在線上的流程再停多久才下來（平常停 2.8 秒，前 1.4 秒是歡呼）
@@ -280,6 +286,8 @@ final class DeskWorld {
         case sleep(start: Date)
         /// 醒來、起身、伸懶腰
         case wake(start: Date)
+        /// 對抗打完回到遊樂場：看著玩家揮手，破紀錄的話是歡呼
+        case makeUp(start: Date, cheering: Bool)
     }
 
     /// 玩家的槍射出的子彈
@@ -338,6 +346,9 @@ final class DeskWorld {
 
     /// 開場（第一次打開，或在筆記面板點「重看開場」）：描火柴人、火柴人介紹玩法。沒在開場時是 nil。
     private(set) var welcome: WelcomeFlow?
+    /// 桌面上的東西顯示多少：平常全部都在，開場描完之後依序出現。
+    /// 值有變的時候才寫入，畫面不用每一格重畫整個桌面。
+    private(set) var reveal: DeskReveal = .shown
     /// 真的火柴人先不畫：開場還在描、或描好的火柴人還沒落到地面
     var hidesStickman: Bool { welcome?.hidesStickman(now: now) ?? false }
 
@@ -464,6 +475,8 @@ final class DeskWorld {
             }
             // 睡著時碰一下就醒來，這一下照常有作用
             if case .sleep = activity { activity = .wake(start: now) }
+            // 對抗打完的揮手：一碰就停，這一下照常有作用
+            if case .makeUp = activity { finish(now: now) }
             if let panel {
                 // 面板開著時，碰到面板上的按鈕是按下去，碰其他地方是關閉。都不畫也不抓。
                 if panel.closing == nil, panel.feature == .settings, let layout, layout.settingsVolumeFrame.contains(point) {
@@ -581,7 +594,11 @@ final class DeskWorld {
             // 多了一段：這一筆算數。描完最後一段時眼睛張開。
             if let flow = welcome, flow.traced.count > before {
                 emit(Sound.traces[before])
-                if flow.currentPart == nil { emit(.awake) }
+                if flow.currentPart == nil {
+                    emit(.awake)
+                    // 六筆都算數的這一刻就存，之後按跳過也留著。已經有一張的話不蓋掉。
+                    firstDrawing.saveIfEmpty(FirstDrawing(strokes: flow.traced.map(\.drawn), date: now))
+                }
             }
             return
         }
@@ -1043,8 +1060,8 @@ final class DeskWorld {
             } else {
                 pressFromGround(slot)
             }
-        case .sleep, .wake:
-            // 點下去那一下已經把它叫醒了
+        case .sleep, .wake, .makeUp:
+            // 點下去那一下已經把它叫醒了（或讓它停下揮手了）
             stickman.setAction(.none)
             pressFromGround(slot)
         case .hopOn, .hopOff, .mountLine, .lineJump, .flinch, .drop, .pressIcon, .leaveIcon, .backToLine:
@@ -1076,7 +1093,7 @@ final class DeskWorld {
         case .restOnLine(_, let hanging, _):
             return !hanging
         case .kick, .push, .hopOn, .hopOff, .flinch, .mountLine, .lineJump, .drop, .toIcon, .pressIcon, .leaveIcon,
-             .backToLine, .sit, .greet, .sleep, .wake:
+             .backToLine, .sit, .greet, .sleep, .wake, .makeUp:
             return false
         }
     }
@@ -1220,6 +1237,11 @@ final class DeskWorld {
         guard panel == nil else { return }
         panel = IconPanel(slot: slot, opened: now)
         emit(.panelOpen)
+    }
+
+    /// 面板展開後的範圍。收藏的高度看有沒有「你畫的它」。
+    func panelFrame(for feature: IconFeature, layout: DeskLayout) -> CGRect {
+        layout.panelFrame(for: feature, hasDrawing: firstDrawing.drawing != nil)
     }
 
     private func closePanel() {
@@ -1406,6 +1428,14 @@ final class DeskWorld {
         case .wake: return .waking
         default: return nil
         }
+    }
+
+    /// 對抗打完回到遊樂場之後的反應。不在反應中是 nil。畫面不用它，給測試程式檢查。
+    enum MakeUp { case waving, cheering }
+
+    var makeUp: MakeUp? {
+        guard case .makeUp(_, let cheering) = activity else { return nil }
+        return cheering ? .cheering : .waving
     }
 
     /// 正在睡覺時，從什麼時候開始睡的（畫 z 用）
@@ -1915,6 +1945,8 @@ final class DeskWorld {
     /// 切換模式：清掉桌面上的物件，火柴人回到 dock 上
     func setMode(_ newMode: Mode, layout: DeskLayout) {
         guard newMode != mode else { return }
+        // 離開的是打到結束的一場（不是教學關，也不是玩到一半）。game.stop() 會清掉這些，先記下來。
+        let finishedGame = mode == .challenge && game.phase == .over && !game.isTutorial
         if mode == .sandbox {
             // 沙盒裡的東西先收起來，回來時原樣放回去
             saveSandbox()
@@ -1956,6 +1988,7 @@ final class DeskWorld {
             sandboxStash = []
             stickman.anger = 0
             restUntil = now.addingTimeInterval(0.6)
+            if finishedGame { activity = .makeUp(start: now, cheering: game.isNewRecord) }
         }
     }
 
@@ -1978,7 +2011,7 @@ final class DeskWorld {
         case .kick(let item, _, _), .push(let item, _), .hopOn(let item, _, _), .onTop(let item, _):
             return item == id
         case .wander, .approach, .hopOff, .flinch, .toLine, .mountLine, .onLine, .lineJump, .restOnLine, .drop,
-             .toIcon, .pressIcon, .leaveIcon, .backToLine, .sit, .greet, .sleep, .wake:
+             .toIcon, .pressIcon, .leaveIcon, .backToLine, .sit, .greet, .sleep, .wake, .makeUp:
             return false
         }
     }
@@ -2010,6 +2043,8 @@ final class DeskWorld {
         if welcome != nil {
             // 開場中：火柴人照開場的安排站著，物件和火柴人平常的動作都停著
             stepWelcome(dt: dt, layout: layout)
+            let next = welcome?.reveal(now: now) ?? .shown
+            if next != reveal { reveal = next }
             if let closing = panel?.closing, now.timeIntervalSince(closing) >= IconPanel.closeTime { panel = nil }
             ringOpacity = 0
             stickman.finishFrame(dt: dt)
@@ -2119,7 +2154,7 @@ final class DeskWorld {
                 pressFromGround(slot)
             } else if let panel, panel.closing == nil, let layout {
                 // 面板開著：站著看它
-                let frame = layout.panelFrame(for: panel.feature)
+                let frame = panelFrame(for: panel.feature, layout: layout)
                 stickman.face(toward: frame.midX)
                 stickman.watch(CGPoint(x: frame.midX, y: frame.midY))
                 wanderTarget = nil
@@ -2354,7 +2389,7 @@ final class DeskWorld {
             let onIcon = !hanging && !current.returning && map.isPlatform(node: current.route.end)
             var elapsed = now.timeIntervalSince(start)
             if let panel, panel.closing == nil, let layout, !hanging {
-                let frame = layout.panelFrame(for: panel.feature)
+                let frame = panelFrame(for: panel.feature, layout: layout)
                 stickman.face(toward: frame.midX)
                 stickman.watch(CGPoint(x: frame.midX, y: frame.midY))
                 if onIcon {
@@ -2562,6 +2597,16 @@ final class DeskWorld {
             stickman.setAction(.wake(time: CGFloat(elapsed)))
             if elapsed >= TimeInterval(StickmanAction.wakeDuration) {
                 activity = .greet(start: now, node: nil, fromSitting: false)
+            }
+
+        case .makeUp(let start, let cheering):
+            let elapsed = now.timeIntervalSince(start)
+            guard elapsed < Self.makeUpDuration else { return finish(now: now, rest: 0.4) }
+            stickman.setAction(cheering ? .cheer(time: CGFloat(elapsed)) : .wave(time: CGFloat(elapsed), fromSitting: false))
+            // 看著自己頭的位置，眼睛就在臉的正中間，像是看著螢幕外的玩家。
+            // 結束前先停，手放下的時候才不會去指那個位置。
+            if elapsed < Self.makeUpDuration - 0.2, let layout {
+                stickman.watch(stickman.skeleton(groundY: layout.groundY).head)
             }
         }
     }

@@ -142,7 +142,7 @@ struct DeskLayout {
         return CGRect(x: x, y: y, width: width, height: height)
     }
 
-    /// 點 icon 之後展開的面板，在 icon 區的中間（收藏和時鐘用這個大小）
+    /// 點 icon 之後展開的面板，在 icon 區的中間（時鐘用這個大小，其他面板只有高度不同）
     var panelFrame: CGRect {
         let width = min(size.width - 40, 330)
         return CGRect(x: (size.width - width) / 2, y: gridTop + 36, width: width, height: 318)
@@ -151,14 +151,31 @@ struct DeskLayout {
     /// 筆記面板的高度。文字比較多，比其他面板高。
     static let storyPanelHeight: CGFloat = 470
 
-    /// 各個 icon 展開的面板。筆記和影片比較高，設定比較矮，下緣至少離 dock 20 點。
-    func panelFrame(for feature: DeskWorld.IconFeature) -> CGRect {
+    /// 收藏面板上「你畫的它」的高度，和下面那行日期的高度
+    static let statsDrawingHeight: CGFloat = 128
+    static let statsCaptionHeight: CGFloat = 26
+    /// 還沒有圖時那句說明（兩行）的高度
+    static let statsEmptyHeight: CGFloat = 38
+    /// 圖（或說明）和下面第一列之間的距離
+    static let statsDrawingGap: CGFloat = 6
+
+    /// 收藏面板上圖的高度。螢幕比較矮、面板放不下時縮小。
+    var statsDrawingHeight: CGFloat {
+        let wanted = panelFrame.height + Self.statsDrawingHeight + Self.statsCaptionHeight + Self.statsDrawingGap
+        return max(40, Self.statsDrawingHeight - (wanted - panelFrame(for: .stats, hasDrawing: true).height))
+    }
+
+    /// 各個 icon 展開的面板。筆記、影片和收藏比較高，設定比較矮，下緣至少離 dock 20 點。
+    /// hasDrawing 是有沒有「你畫的它」，只影響收藏。
+    func panelFrame(for feature: DeskWorld.IconFeature, hasDrawing: Bool = false) -> CGRect {
         var frame = panelFrame
         let height: CGFloat? = switch feature {
         case .story: Self.storyPanelHeight
         case .video: Self.videoPanelHeight
         case .settings: Self.settingsPanelHeight
-        case .stats, .away: nil
+        case .stats: frame.height + Self.statsDrawingGap
+            + (hasDrawing ? Self.statsDrawingHeight + Self.statsCaptionHeight : Self.statsEmptyHeight)
+        case .away: nil
         }
         if let height {
             frame.size.height = min(height, dockFrame.minY - 20 - frame.minY)

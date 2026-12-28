@@ -19,12 +19,15 @@ struct DesktopView: View {
             ZStack(alignment: .topLeading) {
                 WallpaperView()
                 IconGridView(layout: layout, game: world.game, hiddenSlot: world.panel?.slot,
-                             dotSlots: world.mode == .sandbox ? Set(DeskWorld.iconFeatures.keys) : [])
-                DockView(layout: layout, icons: AppIcon.dock, shakes: world.dockShakes)
+                             dotSlots: world.mode == .sandbox ? Set(DeskWorld.iconFeatures.keys) : [],
+                             reveals: world.reveal.grid)
+                DockView(layout: layout, icons: AppIcon.dock, shakes: world.dockShakes,
+                         reveal: world.reveal.dock, iconReveals: world.reveal.dockIcons)
                 StatusBarView(layout: layout, game: world.game,
                               pauseInk: world.isPaused ? world.pauseInk : nil,
                               shake: world.inkOutCount)
-                PageDotsView(layout: layout, mode: world.mode, isCollapsed: world.isModeButtonCollapsed)
+                PageDotsView(layout: layout, mode: world.mode, isCollapsed: world.isModeButtonCollapsed,
+                             reveal: world.reveal.buttons)
                 PauseView(layout: layout, world: world)
                 ClearButtonView(layout: layout, world: world)
                 WorldView(world: world, layout: layout)
